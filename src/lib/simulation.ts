@@ -1,0 +1,930 @@
+import type { CreatureRecord, CreatureTraits } from './types';
+
+/* ------------------------------------------------------------------ */
+/* Types                                                               */
+/* ------------------------------------------------------------------ */
+
+export type Zone = CreatureTraits['zone'];
+export type Diet = CreatureTraits['diet'];
+export type ResourceKind = 'cloud' | 'flora' | 'detritus';
+export type AgentState = 'wander' | 'forage' | 'hunt' | 'flee' | 'mate';
+export type DeathCause = 'starved' | 'old age' | 'eaten';
+
+export interface Resource {
+  id: number;
+  kind: ResourceKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  value: number;
+  age: number;
+  life: number;
+  phase: number;
+  hue: number;
+}
+
+export interface Agent {
+  id: number;
+  speciesId: string;
+  name: string;
+  traits: CreatureTraits;
+  generation: number;
+  seed: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  r: number;
+  energy: number;
+  age: number;
+  lifespan: number;
+  breedCooldown: number;
+  huntTimer: number;
+  restTimer: number;
+  wanderAngle: number;
+  state: AgentState;
+  lookX: number;
+  lookY: number;
+  phase: number;
+  blinkTimer: number;
+  blink: number;
+  spawnT: number;
+  eatFlash: number;
+  loveFlash: number;
+  meals: number;
+  offspring: number;
+  dead: boolean;
+}
+
+export interface Species {
+  id: string;
+  record: CreatureRecord;
+  alive: number;
+  peak: number;
+  births: number;
+  deaths: number;
+  meals: number;
+  extinct: boolean;
+  addedAt: number;
+}
+
+export type SimEvent =
+  | { type: 'spawn'; species: Species; agents: Agent[] }
+  | { type: 'birth'; species: Species; child: Agent; parent: Agent }
+  | { type: 'hunt'; species: Species; hunter: Agent; prey: Agent; preySpecies: Species }
+  | { type: 'death'; species: Species; agent: Agent; cause: DeathCause }
+  | { type: 'extinct'; species: Species }
+  | { type: 'revive'; species: Species };
+
+export type EffectKind = 'ripple' | 'sparkle' | 'heart' | 'burst' | 'ghost' | 'label';
+
+export interface Effect {
+  kind: EffectKind;
+  x: number;
+  y: number;
+  t: number;
+  life: number;
+  color: string;
+  color2?: string;
+  size: number;
+  text?: string;
+  agent?: Agent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tunables                                                            */
+/* ------------------------------------------------------------------ */
+
+const CARRYING_CAPACITY = 56;
+const POPULATION_FLOOR = 14;
+const MIN_LIVING_SPECIES = 3;
+const MAX_EFFECTS = 220;
+
+export const ZONE_BANDS: Record<Zone, [number, number]> = {
+  sky: [0.06, 0.3],
+  canopy: [0.3, 0.56],
+  ground: [0.58, 0.8],
+  water: [0.84, 0.96],
+  any: [0.08, 0.95],
+};
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+
+export function hashString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function hexToHsl(hex: string): [number, number, number] {
+  let h = hex.replace('#', '');
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h.slice(0, 6), 16);
+  if (Number.isNaN(n)) return [180, 70, 60];
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let hue = 0;
+  let sat = 0;
+  if (max !== min) {
+    const d = max - min;
+    sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) hue = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) hue = (b - r) / d + 2;
+    else hue = (r - g) / d + 4;
+    hue *= 60;
+  }
+  return [hue, sat * 100, l * 100];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  h = ((h % 360) + 360) % 360;
+  s = clamp(s, 0, 100) / 100;
+  l = clamp(l, 0, 100) / 100;
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const to = (x: number) => Math.round(x * 255).toString(16).padStart(2, '0');
+  return `#${to(f(0))}${to(f(8))}${to(f(4))}`;
+}
+
+export function shiftHue(hex: string, deg: number, dl = 0): string {
+  const [h, s, l] = hexToHsl(hex);
+  return hslToHex(h + deg, s, l + dl);
+}
+
+function safeHex(c: unknown, fallback: string): string {
+  return typeof c === 'string' && /^#?[0-9a-fA-F]{3,8}$/.test(c.trim())
+    ? (c.trim().startsWith('#') ? c.trim() : `#${c.trim()}`)
+    : fallback;
+}
+
+/** Fill in any missing / out-of-range trait values so AI output can never break the sim. */
+export function normalizeTraits(t: Partial<CreatureTraits> | null | undefined): CreatureTraits {
+  const src = (t ?? {}) as Partial<CreatureTraits>;
+  const num = (v: unknown, d: number, lo = 1, hi = 10) =>
+    clamp(typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || d, lo, hi);
+  const pick = <T extends string>(v: unknown, opts: readonly T[], d: T): T =>
+    (opts as readonly string[]).includes(v as string) ? (v as T) : d;
+  return {
+    ...(src as CreatureTraits),
+    diet: pick(src.diet, ['herbivore', 'carnivore', 'omnivore', 'cloud-eater', 'detritivore'] as const, 'herbivore'),
+    speed: num(src.speed, 5),
+    size: num(src.size, 5),
+    vision: num(src.vision, 5),
+    aggression: num(src.aggression, 4),
+    social: num(src.social, 5),
+    reproduction: num(src.reproduction, 5),
+    lifespanSec: num(src.lifespanSec, 140, 60, 240),
+    zone: pick(src.zone, ['sky', 'canopy', 'ground', 'water', 'any'] as const, 'any'),
+    bodyShape: pick(src.bodyShape, ['jelly', 'crab', 'serpent', 'moth', 'orb', 'beetle', 'blob', 'spiky'] as const, 'blob'),
+    primaryColor: safeHex(src.primaryColor, '#7cf7d4'),
+    secondaryColor: safeHex(src.secondaryColor, '#3a7bd5'),
+    accentColor: safeHex(src.accentColor, '#ffe66d'),
+    pattern: pick(src.pattern, ['stripes', 'spots', 'glow', 'rings', 'solid'] as const, 'solid'),
+    appendage: pick(src.appendage, ['tentacles', 'legs', 'wings', 'fins', 'spikes', 'none'] as const, 'none'),
+    behaviorQuirk: typeof src.behaviorQuirk === 'string' ? src.behaviorQuirk : '',
+    bio: typeof src.bio === 'string' ? src.bio : '',
+  } as CreatureTraits;
+}
+
+export function creatureRadius(size: number) {
+  return 7 + size * 1.55;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ecosystem                                                           */
+/* ------------------------------------------------------------------ */
+
+export class Ecosystem {
+  W: number;
+  H: number;
+  time = 0;
+  agents: Agent[] = [];
+  resources: Resource[] = [];
+  effects: Effect[] = [];
+  species = new Map<string, Species>();
+  onEvent?: (e: SimEvent) => void;
+
+  private nextId = 1;
+  private floorTimer = 0;
+  private reviveTimer = 0;
+
+  constructor(W: number, H: number) {
+    this.W = Math.max(320, W);
+    this.H = Math.max(320, H);
+    this.seedResources();
+  }
+
+  /* ---------------- world geometry ---------------- */
+
+  get scale() {
+    return clamp(Math.min(this.W, this.H) / 820, 0.6, 1.35);
+  }
+
+  band(zone: Zone): [number, number] {
+    const b = ZONE_BANDS[zone] ?? ZONE_BANDS.any;
+    return [b[0] * this.H, b[1] * this.H];
+  }
+
+  resize(W: number, H: number) {
+    W = Math.max(320, W);
+    H = Math.max(320, H);
+    const sx = W / this.W;
+    const sy = H / this.H;
+    if (Math.abs(sx - 1) < 1e-3 && Math.abs(sy - 1) < 1e-3) return;
+    for (const a of this.agents) {
+      a.x *= sx;
+      a.y *= sy;
+    }
+    for (const r of this.resources) {
+      r.x *= sx;
+      r.y *= sy;
+    }
+    for (const e of this.effects) {
+      e.x *= sx;
+      e.y *= sy;
+    }
+    this.W = W;
+    this.H = H;
+  }
+
+  /* ---------------- species management ---------------- */
+
+  hasSpecies(id: string) {
+    return this.species.has(id);
+  }
+
+  getSpecies(id: string) {
+    return this.species.get(id);
+  }
+
+  speciesList(): Species[] {
+    return [...this.species.values()];
+  }
+
+  stats() {
+    let living = 0;
+    for (const s of this.species.values()) if (!s.extinct && s.alive > 0) living++;
+    return { species: living, alive: this.agents.length, total: this.species.size };
+  }
+
+  /** Initial load: populate the tank from DB records (alive ones get founders). */
+  setSpecies(records: CreatureRecord[]) {
+    const alive = records.filter((r) => r.status !== 'extinct');
+    const extinct = records.filter((r) => r.status === 'extinct');
+    const living = alive.slice(0, 22);
+    const founders = clamp(Math.round(40 / Math.max(1, living.length)), 2, 5);
+    for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
+    for (const rec of extinct) {
+      if (this.species.has(rec.id)) continue;
+      this.species.set(rec.id, this.makeSpecies(rec, true));
+    }
+    // Make sure the world is never empty on second 0.
+    if (this.stats().species < MIN_LIVING_SPECIES) {
+      const pool = extinct.slice(0, MIN_LIVING_SPECIES - this.stats().species);
+      for (const rec of pool) this.revive(rec.id, false);
+    }
+  }
+
+  private makeSpecies(record: CreatureRecord, extinct = false): Species {
+    const rec = { ...record, traits: normalizeTraits(record.traits) };
+    return {
+      id: rec.id,
+      record: rec,
+      alive: 0,
+      peak: 0,
+      births: 0,
+      deaths: 0,
+      meals: 0,
+      extinct,
+      addedAt: this.time,
+    };
+  }
+
+  addSpecies(
+    record: CreatureRecord,
+    opts: { founders?: number; x?: number; y?: number; celebrate?: boolean; randomAge?: boolean } = {},
+  ): Species {
+    const existing = this.species.get(record.id);
+    if (existing && !existing.extinct && existing.alive > 0) return existing;
+    const sp = existing ?? this.makeSpecies(record);
+    sp.extinct = false;
+    sp.addedAt = this.time;
+    this.species.set(sp.id, sp);
+
+    const t = sp.record.traits;
+    const [bt, bb] = this.band(t.zone);
+    const nx = typeof opts.x === 'number' ? opts.x : typeof record.spawn_x === 'number' ? record.spawn_x : null;
+    const ny = typeof opts.y === 'number' ? opts.y : typeof record.spawn_y === 'number' ? record.spawn_y : null;
+    // spawn_x / spawn_y may be normalised (0..1) or absolute px.
+    let cx = nx == null ? rand(this.W * 0.15, this.W * 0.85) : nx <= 1 ? nx * this.W : nx;
+    let cy = ny == null ? rand(bt, bb) : ny <= 1 ? ny * this.H : ny;
+    cx = clamp(cx, 40, this.W - 40);
+    cy = clamp(cy, bt - 40, bb + 40);
+
+    const count = opts.founders ?? 3;
+    const made: Agent[] = [];
+    for (let i = 0; i < count; i++) {
+      const a = this.createAgent(sp, cx + rand(-50, 50), cy + rand(-30, 30), sp.record.generation ?? 1, t);
+      if (opts.randomAge) a.age = rand(0, a.lifespan * 0.35);
+      made.push(a);
+    }
+    if (opts.celebrate !== false) {
+      this.fx({ kind: 'ripple', x: cx, y: cy, life: 1.6, color: t.primaryColor, size: 140 });
+      this.fx({ kind: 'ripple', x: cx, y: cy, life: 2.2, color: t.accentColor, size: 220 });
+      this.fx({ kind: 'sparkle', x: cx, y: cy, life: 1.2, color: t.accentColor, color2: t.primaryColor, size: 70 });
+      this.fx({ kind: 'label', x: cx, y: cy - 40, life: 6, color: t.primaryColor, size: 1, text: sp.record.name });
+    }
+    this.onEvent?.({ type: 'spawn', species: sp, agents: made });
+    return sp;
+  }
+
+  revive(id: string, celebrate = true) {
+    const sp = this.species.get(id);
+    if (!sp) return;
+    sp.extinct = false;
+    this.addSpecies(sp.record, { founders: 3, celebrate });
+    this.onEvent?.({ type: 'revive', species: sp });
+  }
+
+  private createAgent(sp: Species, x: number, y: number, generation: number, traits: CreatureTraits): Agent {
+    const a: Agent = {
+      id: this.nextId++,
+      speciesId: sp.id,
+      name: sp.record.name,
+      traits,
+      generation,
+      seed: hashString(sp.id) ^ (this.nextId * 2654435761),
+      x: clamp(x, 10, this.W - 10),
+      y: clamp(y, 10, this.H - 10),
+      vx: rand(-20, 20),
+      vy: rand(-10, 10),
+      facing: Math.random() < 0.5 ? 1 : -1,
+      r: creatureRadius(traits.size),
+      energy: rand(60, 80),
+      age: 0,
+      lifespan: traits.lifespanSec * rand(0.85, 1.2),
+      breedCooldown: rand(4, 10),
+      huntTimer: 0,
+      restTimer: 0,
+      wanderAngle: rand(0, Math.PI * 2),
+      state: 'wander',
+      lookX: 1,
+      lookY: 0,
+      phase: rand(0, 100),
+      blinkTimer: rand(1, 4),
+      blink: 0,
+      spawnT: 0,
+      eatFlash: 0,
+      loveFlash: 0,
+      meals: 0,
+      offspring: 0,
+      dead: false,
+    };
+    this.agents.push(a);
+    sp.alive++;
+    sp.peak = Math.max(sp.peak, sp.alive);
+    return a;
+  }
+
+  /* ---------------- resources ---------------- */
+
+  private targetCounts() {
+    const area = (this.W * this.H) / 10000;
+    return {
+      cloud: clamp(Math.round(this.W / 95), 8, 22),
+      flora: clamp(Math.round(area * 0.95), 45, 120),
+    };
+  }
+
+  private seedResources() {
+    const tc = this.targetCounts();
+    for (let i = 0; i < tc.cloud; i++) this.spawnResource('cloud');
+    for (let i = 0; i < tc.flora; i++) this.spawnResource('flora');
+  }
+
+  private spawnResource(kind: ResourceKind, x?: number, y?: number) {
+    const r: Resource = {
+      id: this.nextId++,
+      kind,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      r: 4,
+      value: 20,
+      age: 0,
+      life: 80,
+      phase: rand(0, 100),
+      hue: 0,
+    };
+    if (kind === 'cloud') {
+      const [t, b] = this.band('sky');
+      r.x = x ?? rand(0, this.W);
+      r.y = y ?? rand(t, b - 10);
+      r.vx = rand(5, 16) * (Math.random() < 0.5 ? 1 : -1);
+      r.r = rand(10, 18);
+      r.value = 30;
+      r.life = 9999;
+      r.hue = rand(250, 300);
+    } else if (kind === 'flora') {
+      const roll = Math.random();
+      const zone: Zone = roll < 0.4 ? 'canopy' : roll < 0.78 ? 'ground' : 'water';
+      const [t, b] = this.band(zone);
+      r.x = x ?? rand(12, this.W - 12);
+      r.y = y ?? rand(t, b);
+      r.r = rand(2.5, 4.8);
+      r.value = 21;
+      r.life = rand(50, 90);
+      r.hue = zone === 'canopy' ? (Math.random() < 0.5 ? 300 : 190) : zone === 'ground' ? rand(85, 140) : rand(170, 200);
+    } else {
+      r.x = x ?? rand(0, this.W);
+      r.y = y ?? rand(0, this.H);
+      r.vx = rand(-6, 6);
+      r.vy = rand(4, 12);
+      r.r = rand(2, 3.5);
+      r.value = 26;
+      r.life = rand(35, 55);
+      r.hue = rand(25, 45);
+    }
+    this.resources.push(r);
+    return r;
+  }
+
+  /* ---------------- effects ---------------- */
+
+  fx(e: Omit<Effect, 't'>) {
+    if (this.effects.length > MAX_EFFECTS) this.effects.splice(0, this.effects.length - MAX_EFFECTS);
+    this.effects.push({ ...e, t: 0 });
+  }
+
+  /* ---------------- diet logic ---------------- */
+
+  private foodValue(diet: Diet, kind: ResourceKind): number {
+    switch (diet) {
+      case 'herbivore':
+        return kind === 'flora' ? 1 : 0;
+      case 'cloud-eater':
+        return kind === 'cloud' ? 1 : kind === 'flora' ? 0.25 : 0;
+      case 'omnivore':
+        return kind === 'flora' ? 0.85 : kind === 'detritus' ? 0.7 : 0;
+      case 'detritivore':
+        return kind === 'detritus' ? 1.3 : kind === 'flora' ? 0.55 : 0;
+      case 'carnivore':
+        return kind === 'detritus' ? 0.45 : 0;
+    }
+    return 0;
+  }
+
+  private canHunt(h: Agent, p: Agent): boolean {
+    if (h.speciesId === p.speciesId || p.dead || p.spawnT < 2.5) return false;
+    const ht = h.traits;
+    if (ht.diet === 'carnivore') return p.traits.size <= ht.size + (ht.aggression >= 8 ? 3 : 1.5);
+    if (ht.diet === 'omnivore') return h.energy < 45 && p.traits.size <= ht.size - 1.5 && ht.aggression >= 4;
+    return false;
+  }
+
+  private isThreat(me: Agent, o: Agent): boolean {
+    if (o.speciesId === me.speciesId || o.dead) return false;
+    if (this.canHunt(o, me) && (o.state === 'hunt' || o.traits.aggression >= 6)) return true;
+    // shy creatures avoid anything noticeably bigger
+    return me.traits.aggression <= 3 && o.traits.size >= me.traits.size + 2;
+  }
+
+  /* ---------------- main step ---------------- */
+
+  step(dtRaw: number) {
+    const dt = clamp(dtRaw, 0, 0.05);
+    if (dt <= 0) return;
+    this.time += dt;
+    const s = this.scale;
+    const W = this.W;
+    const H = this.H;
+    const agents = this.agents;
+    const total = agents.length;
+
+    let carnivores = 0;
+    for (const a of agents) if (a.traits.diet === 'carnivore') carnivores++;
+    const carnivoreHeavy = carnivores > total * 0.34;
+
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (a.dead) continue;
+      const t = a.traits;
+      a.age += dt;
+      a.spawnT += dt;
+      a.phase += dt * (0.6 + t.speed * 0.12);
+      a.breedCooldown -= dt;
+      a.eatFlash = Math.max(0, a.eatFlash - dt * 2);
+      a.loveFlash = Math.max(0, a.loveFlash - dt * 1.2);
+      a.restTimer = Math.max(0, a.restTimer - dt);
+
+      // blinking
+      a.blinkTimer -= dt;
+      if (a.blinkTimer <= 0) {
+        a.blink = 1;
+        a.blinkTimer = rand(2, 5.5);
+      }
+      a.blink = Math.max(0, a.blink - dt * 7);
+
+      const vision = (60 + t.vision * 20) * s;
+      const maxSpeed = (22 + t.speed * 9) * s;
+      const [bt, bb] = this.band(t.zone);
+
+      let dx = 0;
+      let dy = 0;
+      let speedMul = 0.45;
+      a.state = 'wander';
+
+      // --- wander
+      a.wanderAngle += rand(-1, 1) * 2.2 * dt;
+      dx += Math.cos(a.wanderAngle) * 0.6;
+      dy += Math.sin(a.wanderAngle) * 0.35;
+
+      // --- zone preference
+      if (a.y < bt) dy += Math.min(1.6, (bt - a.y) / 40);
+      else if (a.y > bb) dy -= Math.min(1.6, (a.y - bb) / 40);
+      else dy += (((bt + bb) / 2 - a.y) / Math.max(20, (bb - bt) / 2)) * 0.12;
+
+      // --- walls
+      const m = 40;
+      if (a.x < m) dx += (m - a.x) / m * 1.6;
+      if (a.x > W - m) dx -= (a.x - (W - m)) / m * 1.6;
+      if (a.y < m) dy += (m - a.y) / m * 1.6;
+      if (a.y > H - 18) dy -= 1.6;
+
+      // --- neighbours: threats, prey, mates, flock
+      let threat: Agent | null = null;
+      let threatD = Infinity;
+      let prey: Agent | null = null;
+      let preyD = Infinity;
+      let mate: Agent | null = null;
+      let mateD = Infinity;
+      let cx = 0;
+      let cy = 0;
+      let avx = 0;
+      let avy = 0;
+      let flockN = 0;
+      let sepX = 0;
+      let sepY = 0;
+      const readyToBreed =
+        a.breedCooldown <= 0 &&
+        a.age > 6 &&
+        a.energy > (t.diet === 'carnivore' ? (carnivoreHeavy ? 92 : 82) : 70) &&
+        total < CARRYING_CAPACITY;
+
+      for (let j = 0; j < agents.length; j++) {
+        if (i === j) continue;
+        const o = agents[j];
+        if (o.dead) continue;
+        const ox = o.x - a.x;
+        const oy = o.y - a.y;
+        const d2 = ox * ox + oy * oy;
+        if (d2 > vision * vision) continue;
+        const d = Math.sqrt(d2) || 0.001;
+
+        const minD = a.r + o.r + 4;
+        if (d < minD) {
+          sepX -= (ox / d) * (minD - d) / minD;
+          sepY -= (oy / d) * (minD - d) / minD;
+        }
+
+        if (o.speciesId === a.speciesId) {
+          if (t.social >= 6 && d < 110 * s) {
+            cx += o.x;
+            cy += o.y;
+            avx += o.vx;
+            avy += o.vy;
+            flockN++;
+          }
+          if (readyToBreed && o.breedCooldown <= 0 && o.age > 6 && o.energy > 55 && d < mateD) {
+            mate = o;
+            mateD = d;
+          }
+        } else {
+          if (d < vision * 0.75 && d < threatD && this.isThreat(a, o)) {
+            threat = o;
+            threatD = d;
+          }
+          if (a.restTimer <= 0 && d < preyD && this.canHunt(a, o)) {
+            prey = o;
+            preyD = d;
+          }
+        }
+      }
+
+      dx += sepX * 2.2;
+      dy += sepY * 2.2;
+
+      if (flockN > 0) {
+        cx /= flockN;
+        cy /= flockN;
+        const fd = Math.hypot(cx - a.x, cy - a.y) || 1;
+        dx += ((cx - a.x) / fd) * 0.45 * (t.social / 10);
+        dy += ((cy - a.y) / fd) * 0.45 * (t.social / 10);
+        const av = Math.hypot(avx, avy) || 1;
+        dx += (avx / av) * 0.35;
+        dy += (avy / av) * 0.35;
+      }
+
+      let lookTX = a.x + a.vx;
+      let lookTY = a.y + a.vy;
+
+      const hungry = a.energy < (t.diet === 'carnivore' ? 75 : 85);
+
+      if (threat) {
+        a.state = 'flee';
+        const fx = a.x - threat.x;
+        const fy = a.y - threat.y;
+        const fd = Math.hypot(fx, fy) || 1;
+        dx += (fx / fd) * 2.8;
+        dy += (fy / fd) * 2.8;
+        speedMul = 1.2;
+        lookTX = threat.x;
+        lookTY = threat.y;
+      } else if (mate && readyToBreed) {
+        a.state = 'mate';
+        dx += ((mate.x - a.x) / mateD) * 1.8;
+        dy += ((mate.y - a.y) / mateD) * 1.8;
+        speedMul = 0.75;
+        lookTX = mate.x;
+        lookTY = mate.y;
+        if (mateD < a.r + mate.r + 6) this.breed(a, mate);
+      } else if (prey && hungry) {
+        a.state = 'hunt';
+        a.huntTimer += dt;
+        dx += ((prey.x - a.x) / preyD) * 2.4;
+        dy += ((prey.y - a.y) / preyD) * 2.4;
+        speedMul = 1.28;
+        lookTX = prey.x;
+        lookTY = prey.y;
+        if (preyD < a.r + prey.r * 0.8) {
+          this.eat(a, prey);
+          a.huntTimer = 0;
+        } else if (a.huntTimer > 7) {
+          a.huntTimer = 0;
+          a.restTimer = 4;
+        }
+      } else {
+        a.huntTimer = 0;
+        if (hungry) {
+          // forage nearest edible resource
+          let best: Resource | null = null;
+          let bestScore = Infinity;
+          for (const r of this.resources) {
+            const v = this.foodValue(t.diet, r.kind);
+            if (v <= 0) continue;
+            const d = Math.hypot(r.x - a.x, r.y - a.y);
+            const reach = r.kind === 'cloud' ? vision * 1.8 : vision;
+            if (d > reach) continue;
+            const score = d / v;
+            if (score < bestScore) {
+              bestScore = score;
+              best = r;
+            }
+          }
+          if (best) {
+            a.state = 'forage';
+            const d = Math.hypot(best.x - a.x, best.y - a.y) || 1;
+            dx += ((best.x - a.x) / d) * 1.7;
+            dy += ((best.y - a.y) / d) * 1.7;
+            speedMul = a.energy < 30 ? 0.95 : 0.72;
+            lookTX = best.x;
+            lookTY = best.y;
+            if (d < a.r + best.r + 2) {
+              const v = this.foodValue(t.diet, best.kind);
+              a.energy = Math.min(100, a.energy + best.value * v);
+              a.meals++;
+              a.eatFlash = 1;
+              const sp = this.species.get(a.speciesId);
+              if (sp) sp.meals++;
+              best.life = 0;
+              this.fx({ kind: 'sparkle', x: best.x, y: best.y, life: 0.7, color: t.accentColor, color2: '#ffffff', size: 18 + a.r });
+            }
+          }
+        }
+        // lonely breeding (budding) if no partner around for a while
+        if (readyToBreed && !mate && a.breedCooldown < -8) this.breed(a, null);
+      }
+
+      // --- steering
+      const dl = Math.hypot(dx, dy) || 1;
+      const desiredSpeed = Math.min(maxSpeed * speedMul, maxSpeed * 1.3);
+      const tvx = (dx / dl) * desiredSpeed;
+      const tvy = (dy / dl) * desiredSpeed;
+      const turn = Math.min(1, dt * (1.8 + t.speed * 0.35));
+      a.vx += (tvx - a.vx) * turn;
+      a.vy += (tvy - a.vy) * turn;
+      a.x = clamp(a.x + a.vx * dt, 4, W - 4);
+      a.y = clamp(a.y + a.vy * dt, 4, H - 4);
+      if (Math.abs(a.vx) > 4) a.facing = a.vx > 0 ? 1 : -1;
+
+      const lx = lookTX - a.x;
+      const ly = lookTY - a.y;
+      const ll = Math.hypot(lx, ly) || 1;
+      a.lookX += (lx / ll - a.lookX) * Math.min(1, dt * 6);
+      a.lookY += (ly / ll - a.lookY) * Math.min(1, dt * 6);
+
+      // --- metabolism
+      const effort = a.state === 'hunt' || a.state === 'flee' ? 1.45 : 1;
+      a.energy -= (0.85 + t.size * 0.12 + t.speed * 0.09) * effort * dt;
+
+      if (a.energy <= 0) this.kill(a, 'starved');
+      else if (a.age >= a.lifespan) this.kill(a, 'old age');
+    }
+
+    // purge dead
+    if (agents.some((a) => a.dead)) this.agents = agents.filter((a) => !a.dead);
+
+    this.updateResources(dt);
+    this.updateEffects(dt);
+    this.guardrails(dt);
+  }
+
+  private breed(a: Agent, partner: Agent | null) {
+    const sp = this.species.get(a.speciesId);
+    if (!sp || this.agents.length >= CARRYING_CAPACITY) return;
+    const t = a.traits;
+    const speciesCap = t.diet === 'carnivore' ? 8 : 13;
+    if (sp.alive >= speciesCap) {
+      a.breedCooldown = 6;
+      return;
+    }
+    const cooldown = 26 - t.reproduction * 1.8;
+    a.breedCooldown = cooldown * rand(0.9, 1.2);
+    a.energy -= 30;
+    a.loveFlash = 1;
+    if (partner) {
+      partner.breedCooldown = cooldown * rand(0.9, 1.2);
+      partner.energy -= 15;
+      partner.loveFlash = 1;
+    }
+    const litter = t.reproduction >= 8 && this.agents.length < CARRYING_CAPACITY - 4 ? 2 : 1;
+    const mx = partner ? (a.x + partner.x) / 2 : a.x;
+    const my = partner ? (a.y + partner.y) / 2 : a.y;
+    for (let k = 0; k < litter; k++) {
+      const hue = rand(-14, 14);
+      const childTraits: CreatureTraits = {
+        ...t,
+        primaryColor: shiftHue(t.primaryColor, hue),
+        secondaryColor: shiftHue(t.secondaryColor, hue * 0.8),
+        accentColor: shiftHue(t.accentColor, hue * 0.5),
+        size: clamp(t.size + rand(-0.4, 0.4), 1, 10),
+      };
+      const gen = Math.max(a.generation, partner?.generation ?? 0) + 1;
+      const child = this.createAgent(sp, mx + rand(-12, 12), my + rand(-12, 12), gen, childTraits);
+      child.energy = 50;
+      child.breedCooldown = rand(10, 16);
+      child.r = creatureRadius(childTraits.size);
+      a.offspring++;
+      sp.births++;
+      this.onEvent?.({ type: 'birth', species: sp, child, parent: a });
+    }
+    this.fx({ kind: 'heart', x: mx, y: my - a.r, life: 1.6, color: '#ff7eb6', color2: t.accentColor, size: 10 });
+    this.fx({ kind: 'sparkle', x: mx, y: my, life: 1, color: '#ffd1e8', color2: t.primaryColor, size: 34 });
+  }
+
+  private eat(h: Agent, p: Agent) {
+    const sp = this.species.get(h.speciesId);
+    const psp = this.species.get(p.speciesId);
+    h.energy = Math.min(100, h.energy + 38 + p.r * 1.2);
+    h.meals++;
+    h.eatFlash = 1;
+    if (sp) sp.meals++;
+    this.fx({ kind: 'burst', x: p.x, y: p.y, life: 0.9, color: '#ff6b6b', color2: p.traits.primaryColor, size: 40 + p.r });
+    if (sp && psp) this.onEvent?.({ type: 'hunt', species: sp, hunter: h, prey: p, preySpecies: psp });
+    this.kill(p, 'eaten');
+  }
+
+  private kill(a: Agent, cause: DeathCause) {
+    if (a.dead) return;
+    a.dead = true;
+    const sp = this.species.get(a.speciesId);
+    this.fx({ kind: 'ghost', x: a.x, y: a.y, life: 1.6, color: a.traits.primaryColor, size: a.r, agent: { ...a } });
+    const motes = cause === 'eaten' ? 1 : 2 + Math.floor(a.traits.size / 4);
+    for (let k = 0; k < motes; k++) this.spawnResource('detritus', a.x + rand(-10, 10), a.y + rand(-8, 8));
+    if (!sp) return;
+    sp.alive = Math.max(0, sp.alive - 1);
+    sp.deaths++;
+    this.onEvent?.({ type: 'death', species: sp, agent: a, cause });
+    if (sp.alive === 0 && !sp.extinct) {
+      // a species cannot vanish in its first few seconds (protects fresh spawns)
+      if (this.time - sp.addedAt < 4) {
+        const t = sp.record.traits;
+        const [bt, bb] = this.band(t.zone);
+        this.createAgent(sp, rand(60, this.W - 60), rand(bt, bb), a.generation, t);
+        return;
+      }
+      sp.extinct = true;
+      this.fx({ kind: 'label', x: a.x, y: a.y - 30, life: 4.5, color: '#9aa4b8', size: 0.85, text: `${sp.record.name} went extinct` });
+      this.onEvent?.({ type: 'extinct', species: sp });
+    }
+  }
+
+  private updateResources(dt: number) {
+    const W = this.W;
+    const [, groundTop] = [0, this.band('ground')[0]];
+    let clouds = 0;
+    let flora = 0;
+    for (const r of this.resources) {
+      r.age += dt;
+      r.phase += dt;
+      if (r.kind === 'cloud') {
+        clouds++;
+        r.x += r.vx * dt;
+        if (r.x < -40) r.x = W + 40;
+        if (r.x > W + 40) r.x = -40;
+      } else if (r.kind === 'detritus') {
+        r.x += r.vx * dt;
+        if (r.y < groundTop + 20) r.y += r.vy * dt;
+        r.vx *= 1 - dt * 0.5;
+      } else {
+        flora++;
+        r.y += Math.sin(r.phase * 0.8) * 2 * dt;
+      }
+    }
+    this.resources = this.resources.filter((r) => r.age < r.life && r.life > 0);
+    const tc = this.targetCounts();
+    // regenerate: steady trickle + faster when depleted
+    const floraRate = 3.5 + Math.max(0, tc.flora - flora) * 0.12;
+    const cloudRate = 0.4 + Math.max(0, tc.cloud - clouds) * 0.25;
+    if (flora < tc.flora * 1.15 && Math.random() < floraRate * dt) this.spawnResource('flora');
+    if (flora < tc.flora * 0.6 && Math.random() < floraRate * dt) this.spawnResource('flora');
+    if (clouds < tc.cloud && Math.random() < cloudRate * dt) {
+      const left = Math.random() < 0.5;
+      const c = this.spawnResource('cloud', left ? -30 : W + 30);
+      c.vx = Math.abs(c.vx) * (left ? 1 : -1);
+    }
+  }
+
+  private updateEffects(dt: number) {
+    for (const e of this.effects) e.t += dt;
+    if (this.effects.some((e) => e.t >= e.life)) this.effects = this.effects.filter((e) => e.t < e.life);
+  }
+
+  private guardrails(dt: number) {
+    // 1. population floor: immigrants of the rarest living species keep the tank alive
+    this.floorTimer -= dt;
+    if (this.agents.length < POPULATION_FLOOR && this.floorTimer <= 0) {
+      this.floorTimer = 1.4;
+      const living = this.speciesList().filter((s) => !s.extinct && s.alive > 0);
+      if (living.length) {
+        living.sort((a, b) => a.alive - b.alive);
+        const sp = living[0];
+        const t = sp.record.traits;
+        const [bt, bb] = this.band(t.zone);
+        const fromLeft = Math.random() < 0.5;
+        const a = this.createAgent(sp, fromLeft ? 12 : this.W - 12, rand(bt, bb), sp.record.generation ?? 1, t);
+        a.vx = (fromLeft ? 1 : -1) * 40;
+      }
+    }
+    // 2. biodiversity floor: if too few species survive, a lost one is rediscovered
+    this.reviveTimer -= dt;
+    if (this.reviveTimer <= 0) {
+      this.reviveTimer = 6;
+      if (this.stats().species < MIN_LIVING_SPECIES) {
+        const lost = this.speciesList().filter((s) => s.extinct);
+        if (lost.length) this.revive(lost[Math.floor(Math.random() * lost.length)].id, true);
+      }
+    }
+  }
+
+  /* ---------------- queries ---------------- */
+
+  hitTest(x: number, y: number): Agent | null {
+    let best: Agent | null = null;
+    let bestD = Infinity;
+    for (const a of this.agents) {
+      const d = Math.hypot(a.x - x, a.y - y);
+      if (d < a.r + 14 && d < bestD) {
+        best = a;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  agentById(id: number | null | undefined) {
+    if (id == null) return null;
+    return this.agents.find((a) => a.id === id) ?? null;
+  }
+
+  firstOfSpecies(speciesId: string) {
+    return this.agents.find((a) => a.speciesId === speciesId) ?? null;
+  }
+}
