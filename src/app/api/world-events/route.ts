@@ -18,9 +18,21 @@ const VALID_KINDS: WorldEventKind[] = [
   'night_chill',
 ];
 
+let lastWorldEventAt = 0;
+const WORLD_EVENT_COOLDOWN_MS = 12000;
+
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as Partial<WorldEventRequest>;
+    let body: Partial<WorldEventRequest>;
+    try {
+      body = (await request.json()) as Partial<WorldEventRequest>;
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON request body.' },
+        { status: 400 }
+      );
+    }
+
     const kind =
       typeof body.kind === 'string' &&
       VALID_KINDS.includes(body.kind as WorldEventKind)
@@ -33,6 +45,15 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const now = Date.now();
+    if (now - lastWorldEventAt < WORLD_EVENT_COOLDOWN_MS) {
+      return NextResponse.json(
+        { kind, event: null, throttled: true },
+        { status: 200 }
+      );
+    }
+    lastWorldEventAt = now;
 
     const customMsg =
       typeof body.message === 'string' && body.message.trim().length > 0

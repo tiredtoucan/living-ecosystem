@@ -67,11 +67,20 @@ export async function GET() {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const body = (await request.json()) as Partial<
+    let body: Partial<
       Omit<CreaturePatchRequest, 'event_type'> & {
         event_type?: AnyEcosystemEventType;
       }
     >;
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON request body.' },
+        { status: 400 }
+      );
+    }
+
     const id = typeof body.id === 'string' ? body.id.trim() : '';
     const isWorldEventOnly = body.event_type === 'world_event' && !id;
 
@@ -84,14 +93,37 @@ export async function PATCH(request: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
+    // Protect starter species & recently spawned species (<120s old) from premature global extinction
+    let allowExtinct = true;
+    if (id && (body.status === 'extinct' || body.event_type === 'extinct')) {
+      const { data: existing } = await supabase
+        .from('creatures')
+        .select('id, creator_name, created_at')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (!existing) {
+        return NextResponse.json(
+          { error: 'Creature not found.' },
+          { status: 404 }
+        );
+      }
+      const ageMs = Date.now() - new Date(existing.created_at).getTime();
+      if (existing.creator_name === 'Vivaria Genesis' || ageMs < 120_000) {
+        allowExtinct = false;
+      }
+    }
+
     const updatePayload: Record<string, unknown> = {};
-    if (body.status === 'alive' || body.status === 'extinct') {
-      updatePayload.status = body.status;
-      if (body.status === 'extinct' && body.extinct_at === undefined) {
+    if (body.status === 'alive') {
+      updatePayload.status = 'alive';
+    } else if (body.status === 'extinct' && allowExtinct) {
+      updatePayload.status = 'extinct';
+      if (body.extinct_at === undefined) {
         updatePayload.extinct_at = new Date().toISOString();
       }
     }
-    if (body.extinct_at !== undefined) {
+    if (body.extinct_at !== undefined && allowExtinct) {
       updatePayload.extinct_at = body.extinct_at;
     }
     if (
@@ -116,7 +148,7 @@ export async function PATCH(request: NextRequest) {
         .update(updatePayload)
         .eq('id', id)
         .select()
-        .single();
+        .maybeSingle();
 
       if (error) {
         console.error('[api/creatures PATCH] update error:', error);
@@ -125,11 +157,19 @@ export async function PATCH(request: NextRequest) {
           { status: 500 }
         );
       }
+      if (!data) {
+        return NextResponse.json(
+          { error: 'Creature not found.' },
+          { status: 404 }
+        );
+      }
       updatedCreature = data as CreatureRecord;
     }
 
     let createdEvent: EcosystemEvent | null = null;
+    const skipExtinctEvent = body.event_type === 'extinct' && !allowExtinct;
     if (
+      !skipExtinctEvent &&
       typeof body.event_type === 'string' &&
       VALID_EVENT_TYPES.includes(body.event_type as AnyEcosystemEventType) &&
       typeof body.message === 'string' &&
@@ -155,6 +195,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({
       creature: updatedCreature,
       event: createdEvent,
+      protected: !allowExtinct,
     });
   } catch (err) {
     console.error('[api/creatures PATCH] Unexpected error:', err);

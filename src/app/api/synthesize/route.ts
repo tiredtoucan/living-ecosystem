@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '@/lib/supabase';
 import { sanitizeCreatureSvg } from '@/lib/svg-sanitizer';
 import type {
+  CreatureActivePeriod,
   CreatureAppendage,
   CreatureBodyShape,
   CreatureDiet,
+  CreatureHabitat,
   CreaturePattern,
   CreatureRecord,
   CreatureTraits,
@@ -12,6 +14,22 @@ import type {
   EcosystemEvent,
   SynthesizeRequest,
 } from '@/lib/types';
+
+const VALID_ACTIVE_PERIODS: CreatureActivePeriod[] = [
+  'diurnal',
+  'nocturnal',
+  'crepuscular',
+];
+const VALID_HABITATS: CreatureHabitat[] = [
+  'cloud_shelf',
+  'fungi_grove',
+  'meadow',
+  'lagoon',
+  'canopy',
+];
+
+const ipLastSpawnAt = new Map<string, number>();
+const SYNTH_COOLDOWN_MS = 3000;
 
 const VALID_DIETS: CreatureDiet[] = [
   'herbivore',
@@ -351,6 +369,77 @@ function synthesizeFallback(prompt: string): { name: string; traits: CreatureTra
     omnivore: 'samples whatever glowing snack floats past',
   };
 
+  const habitat: CreatureHabitat =
+    zone === 'sky'
+      ? 'cloud_shelf'
+      : zone === 'water'
+        ? 'lagoon'
+        : zone === 'ground'
+          ? hasAny(lower, ['mushroom', 'fungi', 'moss', 'cave', 'rot', 'spore', 'beetle']) ||
+            diet === 'detritivore'
+            ? 'fungi_grove'
+            : 'meadow'
+          : hasAny(lower, ['flower', 'meadow', 'berry', 'grass', 'sun', 'pollen'])
+            ? 'meadow'
+            : 'canopy';
+
+  const activePeriod: CreatureActivePeriod = hasAny(lower, [
+    'night',
+    'moon',
+    'star',
+    'shadow',
+    'owl',
+    'bat',
+    'glow',
+    'neon',
+    'midnight',
+    'phantom',
+  ])
+    ? 'nocturnal'
+    : hasAny(lower, ['sun', 'solar', 'day', 'gold', 'morning', 'flower', 'rainbow'])
+      ? 'diurnal'
+      : hasAny(lower, ['dusk', 'dawn', 'twilight', 'mist', 'cloud'])
+        ? 'crepuscular'
+        : VALID_ACTIVE_PERIODS[(h >> 7) % VALID_ACTIVE_PERIODS.length];
+
+  const preferredFoodMap: Record<CreatureDiet, Record<CreatureHabitat, string>> = {
+    'cloud-eater': {
+      cloud_shelf: 'drifting thunderhead wisps',
+      canopy: 'high mist ribbons',
+      meadow: 'morning dew clouds',
+      fungi_grove: 'cool fog tendrils',
+      lagoon: 'sea-spray vapor',
+    },
+    herbivore: {
+      cloud_shelf: 'airborne nectar pollen',
+      canopy: 'glowing canopy fronds',
+      meadow: 'sunlit wildflower berries',
+      fungi_grove: 'luminous mushroom caps',
+      lagoon: 'swaying lagoon kelp',
+    },
+    carnivore: {
+      cloud_shelf: 'unwary sky-flutterers',
+      canopy: 'drifting canopy prey',
+      meadow: 'darting meadow hoppers',
+      fungi_grove: 'slow grove crawlers',
+      lagoon: 'shimmering pond-gliders',
+    },
+    detritivore: {
+      cloud_shelf: 'falling stardust crumbs',
+      canopy: 'shed luminescent scales',
+      meadow: 'fallen petal nectar',
+      fungi_grove: 'ancient glowing spore-dust',
+      lagoon: 'sunken reef pearls',
+    },
+    omnivore: {
+      cloud_shelf: 'cloud dew & stray sparks',
+      canopy: 'glowing berries & tiny drifters',
+      meadow: 'wild berries & curious bugs',
+      fungi_grove: 'fungi spores & nimble mites',
+      lagoon: 'lagoon algae & shimmering bubbles',
+    },
+  };
+
   const traits: CreatureTraits = {
     diet,
     speed: clampInt(speed, 1, 10, 5),
@@ -373,7 +462,10 @@ function synthesizeFallback(prompt: string): { name: string; traits: CreatureTra
         : aggression >= 7
           ? `Locks onto targets from afar and ${dietFlavor[diet]}.`
           : `Cruises the ${zone} currents and ${dietFlavor[diet]}.`,
-    bio: `Born from "${prompt.slice(0, 72)}", this ${bodyShape} thrives in the ${zone} layer.`,
+    bio: `Born from "${prompt.slice(0, 72)}", this ${bodyShape} thrives in the ${habitat.replace('_', ' ')}.`,
+    activePeriod,
+    habitat,
+    preferredFood: preferredFoodMap[diet][habitat],
   };
 
   return { name, traits };
@@ -417,13 +509,27 @@ function sanitizeAIResult(
         ? t.bio.trim().slice(0, 160)
         : fallback.traits.bio,
     customSvg: sanitizeCreatureSvg(t.customSvg ?? raw.customSvg),
+    activePeriod: pickValid(
+      t.activePeriod,
+      VALID_ACTIVE_PERIODS,
+      fallback.traits.activePeriod ?? 'crepuscular'
+    ),
+    habitat: pickValid(
+      t.habitat,
+      VALID_HABITATS,
+      fallback.traits.habitat ?? 'canopy'
+    ),
+    preferredFood:
+      typeof t.preferredFood === 'string' && t.preferredFood.trim().length > 0
+        ? t.preferredFood.trim().slice(0, 64)
+        : fallback.traits.preferredFood,
   };
 
   return { name, traits };
 }
 
-const SYSTEM_PROMPT = `You are the geneticist and vector illustrator for Vivaria, a lush bioluminescent twilight ecosystem sandbox.
-Convert the user's creature description into a whimsical, vivid, unmistakable species JSON object WITH a bespoke, charming vector illustration in customSvg.
+const SYSTEM_PROMPT = `You are the geneticist and vector illustrator for Vivaria, a panoramic miniature living biosphere that cycles smoothly between Golden Day and Deep Bioluminescent Night.
+Convert the user's creature description into a whimsical, vivid, unmistakable species JSON object WITH a bespoke, miniature-readable vector illustration in customSvg.
 Return ONLY valid JSON with this exact shape:
 {
   "name": "Creative 2-3 word species name",
@@ -437,10 +543,13 @@ Return ONLY valid JSON with this exact shape:
     "reproduction": 1-10,
     "lifespanSec": 90-240,
     "zone": "sky" | "canopy" | "ground" | "water" | "any",
+    "habitat": "cloud_shelf" | "fungi_grove" | "meadow" | "lagoon" | "canopy",
+    "activePeriod": "diurnal" | "nocturnal" | "crepuscular",
+    "preferredFood": "short vivid 2-5 word diet phrase (e.g. 'thunderhead wisps', 'glowing fern berries', 'slow pond-gliders')",
     "bodyShape": "jelly" | "crab" | "serpent" | "moth" | "orb" | "beetle" | "blob" | "spiky",
-    "primaryColor": "#RRGGBB (vivid, luminous on dark twilight)",
+    "primaryColor": "#RRGGBB (vivid, pops in both golden daylight and deep night)",
     "secondaryColor": "#RRGGBB",
-    "accentColor": "#RRGGBB (bright glowing highlight)",
+    "accentColor": "#RRGGBB (bright luminous highlight)",
     "pattern": "stripes" | "spots" | "glow" | "rings" | "solid",
     "appendage": "tentacles" | "legs" | "wings" | "fins" | "spikes" | "none",
     "behaviorQuirk": "1 vivid sentence describing a charming or dramatic habit",
@@ -448,11 +557,12 @@ Return ONLY valid JSON with this exact shape:
     "customSvg": "<svg viewBox=\\"-50 -50 100 100\\">...</svg>"
   }
 }
-CRITICAL rules for customSvg:
-- Must be a single clean <svg viewBox="-50 -50 100 100"> facing RIGHT (+x is front/head, -x is tail/back), centered near (0,0), fitting comfortably inside -44..44.
+CRITICAL rules for miniature-scale customSvg readability:
+- Must be a single clean <svg viewBox="-50 -50 100 100"> facing RIGHT (+x is front/head, -x is tail/back), centered at (0,0), boldly filling roughly -40..40 so it stays unmistakable even when rendered at miniature scale (22-38px)!
 - Use ONLY safe elements: svg, g, path, circle, ellipse, rect, polygon, polyline, line, defs, radialGradient, linearGradient, stop. NEVER use text, style, script, filter, image, or external URLs.
-- Craft 10-18 expressive layered vector shapes that unmistakably depict the user's exact creature (e.g. snapping pincers & legs for a crab, brass gears & feathered wings for a clockwork owl, translucent fluted bell & trailing tentacles for a jelly, delicate veined wings for a glass moth).
-- Make it POP on a deep navy twilight background: use a soft translucent radial glow halo behind the body (fill-opacity 0.22), rich layered fills with fill-opacity 0.7-0.95, bright glowing accent strokes (stroke-width 1.5-2.5), and expressive eyes facing right (+x) with tiny white highlight dots!
+- Craft 10-16 bold, expressive layered vector shapes that unmistakably depict the user's exact creature (distinct silhouette: snapping claws & wide carapace for a crab, sweeping veined wings for a moth, feathered tufts & brass gears for a clockwork owl, translucent fluted bell & trailing tentacles for a jelly, segmented undulating body for a serpent, gleaming armored elytra for a beetle).
+- DUAL DAY/NIGHT CONTRAST: Give the main silhouette a subtle dark outline (stroke="#0B1220" stroke-opacity="0.72" stroke-width="2") PLUS bright luminous inner highlights & accent strokes so the creature reads crisply against BOTH bright Golden Day skies AND Deep Bioluminescent Night!
+- Include expressive, clearly readable eyes facing right (+x) with bright white specular dots.
 - Keep customSvg compact (under 2400 characters).`;
 
 let gatewayAuthDisabled = false;
@@ -601,7 +711,35 @@ async function synthesizeWithAI(
 
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as Partial<SynthesizeRequest>;
+    let body: Partial<SynthesizeRequest>;
+    try {
+      body = (await request.json()) as Partial<SynthesizeRequest>;
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid JSON request body.' },
+        { status: 400 }
+      );
+    }
+
+    const clientIp =
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
+      request.headers.get('x-real-ip') ??
+      'local';
+    const now = Date.now();
+    const lastSpawn = ipLastSpawnAt.get(clientIp) ?? 0;
+    if (now - lastSpawn < SYNTH_COOLDOWN_MS) {
+      return NextResponse.json(
+        { error: 'Give the biosphere a moment — try releasing again in a couple seconds.' },
+        { status: 429 }
+      );
+    }
+    ipLastSpawnAt.set(clientIp, now);
+    if (ipLastSpawnAt.size > 500) {
+      for (const [k, ts] of ipLastSpawnAt) {
+        if (now - ts > 30000) ipLastSpawnAt.delete(k);
+      }
+    }
+
     const rawPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
 
     if (!rawPrompt) {

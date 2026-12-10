@@ -7,6 +7,15 @@ export type CreatureDiet =
 
 export type CreatureZone = 'sky' | 'canopy' | 'ground' | 'water' | 'any';
 
+export type CreatureActivePeriod = 'diurnal' | 'nocturnal' | 'crepuscular';
+
+export type CreatureHabitat =
+  | 'cloud_shelf'
+  | 'fungi_grove'
+  | 'meadow'
+  | 'lagoon'
+  | 'canopy';
+
 export type CreatureBodyShape =
   | 'jelly'
   | 'crab'
@@ -46,6 +55,9 @@ export interface CreatureTraits {
   behaviorQuirk: string;
   bio: string;
   customSvg?: string;
+  activePeriod?: CreatureActivePeriod;
+  habitat?: CreatureHabitat;
+  preferredFood?: string;
 }
 
 export type CreatureStatus = 'alive' | 'extinct';

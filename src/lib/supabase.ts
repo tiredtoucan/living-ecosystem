@@ -13,6 +13,11 @@ export function getSupabaseBrowserClient(): SupabaseClient {
       );
     }
     browserClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
       realtime: {
         params: {
           eventsPerSecond: 10,
@@ -43,12 +48,4 @@ export function getSupabaseServerClient(): SupabaseClient {
 }
 
 export const supabase: SupabaseClient | null =
-  supabaseUrl && supabaseAnonKey
-    ? createClient(supabaseUrl, supabaseAnonKey, {
-        realtime: {
-          params: {
-            eventsPerSecond: 10,
-          },
-        },
-      })
-    : null;
+  supabaseUrl && supabaseAnonKey ? getSupabaseBrowserClient() : null;
