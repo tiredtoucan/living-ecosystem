@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Heart, Skull, Sparkles, Swords, Zap } from 'lucide-react';
 import type { EcosystemEvent } from '@/lib/types';
 
@@ -23,7 +23,18 @@ function ago(iso: string, now: number) {
 
 export default function Chronicle({ events, now }: { events: EcosystemEvent[]; now: number }) {
   const [open, setOpen] = useState(true);
-  const shown = events.slice(0, open ? 6 : 1);
+  useEffect(() => {
+    if (window.innerWidth < 640) setOpen(false);
+  }, []);
+  // de-noise: at most one birth line so spawns, hunts, extinctions & world events stand out
+  const filtered: EcosystemEvent[] = [];
+  let births = 0;
+  for (const e of events) {
+    if (e.event_type === 'breed' && births++ >= 1) continue;
+    filtered.push(e);
+    if (filtered.length >= 6) break;
+  }
+  const shown = filtered.slice(0, open ? 6 : 1);
   return (
     <div className="glass w-[min(320px,calc(100vw-24px))] rounded-2xl px-3 py-2 text-[12.5px] leading-snug">
       <button

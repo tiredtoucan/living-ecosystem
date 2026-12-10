@@ -95,3 +95,7 @@ body {
   opacity: 0;
   pointer-events: none;
 }
+
+.hero-title {
+  text-shadow: 0 0 40px rgba(155, 231, 255, 0.45), 0 2px 18px rgba(6, 8, 24, 0.8);
+}

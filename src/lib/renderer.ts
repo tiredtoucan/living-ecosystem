@@ -1,5 +1,5 @@
 import type { CreatureTraits } from './types';
-import { Ecosystem, Agent, Effect, Resource, ZONE_BANDS, hashString } from './simulation';
+import { Ecosystem, Agent, Effect, Resource, Plant, ZONE_BANDS, hashString, lifeStageOf } from './simulation';
 
 /* ------------------------------------------------------------------ */
 /* Small colour helpers                                                */
@@ -16,6 +16,10 @@ function hexToRgb(hex: string): [number, number, number] {
 export function rgba(hex: string, a: number) {
   const [r, g, b] = hexToRgb(hex);
   return `rgba(${r},${g},${b},${a})`;
+}
+
+function lerpRgb(a: [number, number, number], b: [number, number, number], t: number, alpha = 1) {
+  return `rgba(${Math.round(a[0] + (b[0] - a[0]) * t)},${Math.round(a[1] + (b[1] - a[1]) * t)},${Math.round(a[2] + (b[2] - a[2]) * t)},${alpha})`;
 }
 
 function mulberry32(seed: number) {
@@ -77,6 +81,7 @@ export interface CreatureDrawOpts {
   aura?: boolean;
   moving?: number; // 0..1
   hue?: number; // hue-rotation for mutated offspring (bespoke SVGs)
+  glow?: number; // bioluminescence multiplier (stronger at night)
 }
 
 function bodyPath(shape: CreatureTraits['bodyShape'], r: number, phase: number): Path2D {
@@ -371,7 +376,7 @@ export function drawCreature(ctx: CanvasRenderingContext2D, t: CreatureTraits, o
 
   // aura
   if (o.aura !== false) {
-    const strength = t.pattern === 'glow' ? 0.42 : 0.22;
+    const strength = (t.pattern === 'glow' ? 0.42 : 0.22) * (o.glow ?? 1);
     const ar = r * (t.bodyShape === 'serpent' ? 2.6 : 2.3);
     const g = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, ar);
     g.addColorStop(0, rgba(t.primaryColor, strength));
@@ -386,7 +391,7 @@ export function drawCreature(ctx: CanvasRenderingContext2D, t: CreatureTraits, o
   if (img) {
     ctx.scale(o.facing, 1);
     const br = 1 + 0.055 * Math.sin(phase * 3.2);
-    const sz = r * 3.6;
+    const sz = Math.max(r * 3.6, 24);
     if (o.hue) ctx.filter = `hue-rotate(${Math.round(o.hue)}deg)`;
     ctx.drawImage(img, (-sz / 2) * br, (-sz / 2) / br, sz * br, sz / br);
     ctx.filter = 'none';
@@ -593,20 +598,6 @@ export class Renderer {
     g.fillStyle = sky;
     g.fillRect(0, 0, W, H);
 
-    // moon
-    const mx = W * 0.82;
-    const my = H * 0.11;
-    const moon = g.createRadialGradient(mx, my, 4, mx, my, H * 0.16);
-    moon.addColorStop(0, 'rgba(255,240,220,0.9)');
-    moon.addColorStop(0.12, 'rgba(255,220,240,0.35)');
-    moon.addColorStop(1, 'rgba(160,120,255,0)');
-    g.fillStyle = moon;
-    g.fillRect(mx - H * 0.2, my - H * 0.2, H * 0.4, H * 0.4);
-    g.fillStyle = 'rgba(255,246,232,0.95)';
-    g.beginPath();
-    g.arc(mx, my, Math.max(10, H * 0.022), 0, Math.PI * 2);
-    g.fill();
-
     // distant hills (two layers)
     const hill = (base: number, amp: number, color: string, freq: number, seed: number) => {
       const r2 = mulberry32(seed);
@@ -625,38 +616,6 @@ export class Renderer {
     };
     hill(H * 0.44, H * 0.035, 'rgba(46,30,96,0.55)', 0.004, 3);
     hill(H * 0.5, H * 0.03, 'rgba(26,36,70,0.75)', 0.007, 9);
-
-    // canopy: glowing mushroom trees
-    const trees = Math.max(5, Math.round(W / 170));
-    for (let i = 0; i < trees; i++) {
-      const x = (i + 0.3 + rnd() * 0.5) * (W / trees);
-      const top = H * (0.33 + rnd() * 0.12);
-      const base = H * 0.6;
-      const capR = H * (0.035 + rnd() * 0.03);
-      const hue = rnd() < 0.5 ? '#7a5cff' : '#2fd6c3';
-      g.strokeStyle = 'rgba(20,24,52,0.9)';
-      g.lineWidth = Math.max(3, capR * 0.25);
-      g.beginPath();
-      g.moveTo(x, base);
-      g.quadraticCurveTo(x + (rnd() - 0.5) * 30, (top + base) / 2, x, top);
-      g.stroke();
-      const glow = g.createRadialGradient(x, top, 2, x, top, capR * 3);
-      glow.addColorStop(0, rgba(hue, 0.35));
-      glow.addColorStop(1, rgba(hue, 0));
-      g.fillStyle = glow;
-      g.fillRect(x - capR * 3, top - capR * 3, capR * 6, capR * 6);
-      g.fillStyle = rgba(hue, 0.55);
-      g.beginPath();
-      g.ellipse(x, top, capR * 1.4, capR * 0.7, 0, Math.PI, 0);
-      g.closePath();
-      g.fill();
-      g.fillStyle = 'rgba(255,255,255,0.5)';
-      for (let k = 0; k < 4; k++) {
-        g.beginPath();
-        g.arc(x + (rnd() - 0.5) * capR * 2, top - rnd() * capR * 0.5, 1.4, 0, Math.PI * 2);
-        g.fill();
-      }
-    }
 
     // ground with mossy edge
     const gTop = H * ZONE_BANDS.ground[0] - 6;
@@ -723,15 +682,48 @@ export class Renderer {
       ctx.fillRect(0, 0, W, H);
     }
 
+    const day = eco.daylight();
+    const night = 1 - day;
+    this.drawSky(eco, day, time);
+
     // twinkling stars
     for (const s of this.stars) {
-      const a = 0.35 + 0.45 * Math.sin(time * 1.6 + s.tw);
+      const a = (0.35 + 0.45 * Math.sin(time * 1.6 + s.tw)) * night;
+      if (a <= 0.02) continue;
       ctx.fillStyle = `rgba(230,225,255,${a})`;
       ctx.fillRect(s.x, s.y, s.r, s.r);
     }
 
+    // land plants behind creatures
+    for (const p of eco.plants) if (p.kind !== 'kelp' && p.kind !== 'coral') this.drawPlant(eco, p, day, time);
+
     // water shimmer
     const wTop = H * 0.83;
+    // caustics
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 14; i++) {
+      const cx = ((i * 211.7 + time * (8 + (i % 3) * 4)) % (W + 120)) - 60;
+      const cy = wTop + 14 + ((i * 37.3) % (H - wTop - 20));
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 34);
+      g.addColorStop(0, `rgba(140,240,255,${0.07 + 0.08 * day})`);
+      g.addColorStop(1, 'rgba(140,240,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - 34, cy - 34, 68, 68);
+    }
+    ctx.restore();
+    for (const p of eco.plants) if (p.kind === 'kelp' || p.kind === 'coral') this.drawPlant(eco, p, day, time);
+    // drifting bubbles
+    ctx.strokeStyle = 'rgba(200,250,255,0.35)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 18; i++) {
+      const bx = (i * 97.3 + Math.sin(time + i) * 6) % W;
+      const span = H - wTop;
+      const by = H - ((time * (14 + (i % 4) * 5) + i * 31) % span);
+      ctx.beginPath();
+      ctx.arc(bx, by, 1.5 + (i % 3), 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.strokeStyle = 'rgba(140,240,255,0.18)';
     ctx.lineWidth = 1.2;
     for (let k = 0; k < 5; k++) {
@@ -753,21 +745,22 @@ export class Renderer {
       if (m.x > W) m.x = 0;
       if (m.y < H * 0.2) m.y = H * 0.8;
       if (m.y > H * 0.85) m.y = H * 0.25;
-      const a = 0.25 + 0.35 * Math.sin(time * 2 + m.ph);
+      const a = (0.25 + 0.45 * Math.sin(time * 2 + m.ph)) * (0.15 + 0.85 * night);
+      if (a <= 0.02) continue;
       ctx.fillStyle = `hsla(${m.hue},90%,70%,${a})`;
       ctx.beginPath();
       ctx.arc(m.x, m.y, 1.4, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    for (const r of eco.resources) this.drawResource(r, time);
+    for (const r of eco.resources) this.drawResource(r, time, night);
 
     // ripples under creatures
     for (const e of eco.effects) if (e.kind === 'ripple') this.drawEffect(e);
 
     // creatures sorted by y for depth
     const sorted = [...eco.agents].sort((a, b) => a.y - b.y);
-    for (const a of sorted) this.drawAgent(a, opts);
+    for (const a of sorted) this.drawAgent(a, opts, night);
 
     for (const e of eco.effects) if (e.kind !== 'ripple') this.drawEffect(e);
 
@@ -785,6 +778,217 @@ export class Renderer {
     v.addColorStop(1, 'rgba(0,0,8,0.45)');
     ctx.fillStyle = v;
     ctx.fillRect(0, 0, W, H);
+  }
+
+  private drawSky(eco: Ecosystem, day: number, time: number) {
+    const ctx = this.ctx;
+    const W = this.W;
+    const H = this.H;
+    const f = eco.dayFrac;
+    const horizon = H * 0.56;
+    if (day > 0.01) {
+      const g = ctx.createLinearGradient(0, 0, 0, horizon);
+      g.addColorStop(0, `rgba(84,150,230,${0.92 * day})`);
+      g.addColorStop(0.6, `rgba(150,200,240,${0.88 * day})`);
+      g.addColorStop(1, `rgba(255,214,170,${0.85 * day})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, horizon);
+      // daylight on land and water
+      ctx.fillStyle = `rgba(150,230,170,${0.16 * day})`;
+      ctx.fillRect(0, horizon, W, H * 0.27);
+      ctx.fillStyle = `rgba(120,220,255,${0.14 * day})`;
+      ctx.fillRect(0, H * 0.83, W, H * 0.17);
+    }
+    // dawn / dusk warmth
+    const warm = Math.max(0, 1 - Math.abs(day - 0.5) * 2.4);
+    if (warm > 0.01) {
+      const g = ctx.createLinearGradient(0, horizon * 0.3, 0, horizon + 40);
+      g.addColorStop(0, 'rgba(255,120,90,0)');
+      g.addColorStop(1, `rgba(255,140,90,${0.45 * warm})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, horizon + 40);
+    }
+    // sun travels f: 0..0.5, moon 0.5..1
+    const arc = (u: number): [number, number] => [W * (0.05 + 0.9 * u), horizon - Math.sin(u * Math.PI) * H * 0.46];
+    const sunU = (((f + 0.02) % 1) / 0.52);
+    if (sunU >= 0 && sunU <= 1) {
+      const [sx, sy] = arc(sunU);
+      const g = ctx.createRadialGradient(sx, sy, 4, sx, sy, H * 0.22);
+      g.addColorStop(0, 'rgba(255,248,220,0.95)');
+      g.addColorStop(0.1, 'rgba(255,220,150,0.5)');
+      g.addColorStop(1, 'rgba(255,200,120,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(sx - H * 0.22, sy - H * 0.22, H * 0.44, H * 0.44);
+      ctx.fillStyle = '#fff6dc';
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(10, H * 0.024), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const moonU = (((f - 0.5 + 1) % 1) / 0.5);
+    if (moonU >= 0 && moonU <= 1) {
+      const [mx, my] = arc(moonU);
+      const g = ctx.createRadialGradient(mx, my, 3, mx, my, H * 0.15);
+      g.addColorStop(0, 'rgba(255,240,230,0.7)');
+      g.addColorStop(0.15, 'rgba(220,200,255,0.25)');
+      g.addColorStop(1, 'rgba(160,120,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(mx - H * 0.15, my - H * 0.15, H * 0.3, H * 0.3);
+      ctx.fillStyle = 'rgba(255,246,232,0.95)';
+      ctx.beginPath();
+      ctx.arc(mx, my, Math.max(8, H * 0.019), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    void time;
+  }
+
+  private drawPlant(eco: Ecosystem, p: Plant, day: number, time: number) {
+    const ctx = this.ctx;
+    const [bx, by] = eco.plantBase(p);
+    const h = p.h * eco.scale;
+    const night = 1 - day;
+    const sway = Math.sin(time * 1.1 + p.phase) * 0.06 + p.bend;
+    const tx = bx + sway * h * 0.35;
+    const ty = by - h;
+    const glowK = 0.25 + 0.55 * night + p.bloom * 0.6;
+    const dark: [number, number, number] = [16, 26, 46];
+    ctx.save();
+    ctx.lineCap = 'round';
+    switch (p.kind) {
+      case 'mushroom': {
+        const capR = h * 0.36;
+        ctx.strokeStyle = lerpRgb([24, 26, 58], [214, 200, 170], day * 0.8);
+        ctx.lineWidth = Math.max(3, capR * 0.22);
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx + sway * h * 0.1, by - h * 0.5, tx, ty);
+        ctx.stroke();
+        const g = ctx.createRadialGradient(tx, ty, 2, tx, ty, capR * 2.6);
+        g.addColorStop(0, `hsla(${p.hue},90%,65%,${0.32 * glowK})`);
+        g.addColorStop(1, `hsla(${p.hue},90%,60%,0)`);
+        ctx.fillStyle = g;
+        ctx.fillRect(tx - capR * 2.6, ty - capR * 2.6, capR * 5.2, capR * 5.2);
+        ctx.fillStyle = `hsla(${p.hue},${60 + 25 * night}%,${38 + 22 * day + 10 * p.bloom}%,0.92)`;
+        ctx.beginPath();
+        ctx.ellipse(tx, ty, capR * 1.35, capR * 0.75, sway * 0.6, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = `rgba(255,255,255,${0.35 + 0.4 * night})`;
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath();
+          ctx.arc(tx + (k - 1.5) * capR * 0.5, ty - capR * (0.25 + (k % 2) * 0.2), Math.max(1, capR * 0.09), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'tree': {
+        ctx.strokeStyle = lerpRgb([20, 22, 44], [92, 70, 52], day);
+        ctx.lineWidth = Math.max(4, h * 0.05);
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx - sway * h * 0.15, by - h * 0.55, tx, ty + h * 0.12);
+        ctx.stroke();
+        const cr = h * 0.22;
+        const blobs: [number, number, number][] = [
+          [0, 0, 1],
+          [-0.75, 0.25, 0.8],
+          [0.75, 0.3, 0.78],
+          [-0.2, -0.55, 0.75],
+          [0.35, -0.45, 0.7],
+        ];
+        for (const [ox, oy, rs] of blobs) {
+          const x = tx + ox * cr + Math.sin(time * 0.9 + p.phase + ox) * 2;
+          const y = ty + oy * cr;
+          ctx.fillStyle = `hsla(${p.hue},${45 + 20 * day}%,${14 + 22 * day + 6 * p.bloom}%,0.95)`;
+          ctx.beginPath();
+          ctx.arc(x, y, cr * rs, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = `hsla(${p.hue},90%,65%,${0.2 * glowK})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, cr * 1.05, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+        break;
+      }
+      case 'fern': {
+        ctx.strokeStyle = `hsla(${p.hue},${50 + 30 * night}%,${22 + 24 * day}%,0.95)`;
+        ctx.lineWidth = 1.6;
+        for (let k = -2; k <= 2; k++) {
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.quadraticCurveTo(bx + k * h * 0.18, by - h * 0.7, tx + k * h * 0.3, ty + Math.abs(k) * h * 0.22);
+          ctx.stroke();
+        }
+        if (night > 0.3) {
+          ctx.fillStyle = `hsla(${p.hue},100%,70%,${0.6 * night * glowK})`;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'flower': {
+        ctx.strokeStyle = lerpRgb([30, 70, 50], [70, 150, 80], day);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx, by - h * 0.6, tx, ty);
+        ctx.stroke();
+        const pr = 2.4 + h * 0.06;
+        ctx.fillStyle = `hsla(${p.hue},85%,${55 + 15 * day}%,${0.75 + 0.25 * day})`;
+        for (let k = 0; k < 5; k++) {
+          const ang = (k / 5) * Math.PI * 2 + p.phase;
+          ctx.beginPath();
+          ctx.arc(tx + Math.cos(ang) * pr, ty + Math.sin(ang) * pr, pr * 0.75, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffe9a8';
+        ctx.beginPath();
+        ctx.arc(tx, ty, pr * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'bush': {
+        for (let k = 0; k < 3; k++) {
+          ctx.fillStyle = `hsla(${p.hue},${40 + 20 * day}%,${13 + 20 * day + k * 3}%,0.95)`;
+          ctx.beginPath();
+          ctx.arc(bx + (k - 1) * h * 0.45 + sway * h * 0.2, by - h * 0.45 - (k === 1 ? h * 0.15 : 0), h * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = `rgba(255,90,140,${0.6 + 0.3 * night})`;
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath();
+          ctx.arc(bx + (k - 1.5) * h * 0.35, by - h * (0.55 + (k % 2) * 0.25), 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'kelp': {
+        ctx.strokeStyle = `hsla(${p.hue},60%,${26 + 14 * day}%,0.8)`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        for (let k = 1; k <= 8; k++) {
+          const u = k / 8;
+          ctx.lineTo(bx + Math.sin(time * 1.4 + p.phase + u * 3) * 6 * u + p.bend * h * 0.3 * u, by - h * u);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'coral': {
+        ctx.strokeStyle = `hsla(${p.hue},80%,${55 + 10 * day}%,${0.7 + 0.25 * night})`;
+        ctx.lineWidth = 2.4;
+        for (let k = -1; k <= 1; k++) {
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.quadraticCurveTo(bx + k * h * 0.3, by - h * 0.5, bx + k * h * 0.5 + p.bend * 4, by - h * (0.8 + 0.2 * (k === 0 ? 1 : 0)));
+          ctx.stroke();
+        }
+        break;
+      }
+    }
+    ctx.restore();
+    void dark;
   }
 
   private drawWorld(eco: Ecosystem, time: number) {
@@ -848,7 +1052,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawResource(r: Resource, time: number) {
+  private drawResource(r: Resource, time: number, night = 1) {
     const ctx = this.ctx;
     const fadeIn = Math.min(1, r.age / 0.8);
     const fadeOut = r.kind === 'cloud' ? 1 : Math.min(1, (r.life - r.age) / 3);
@@ -874,7 +1078,7 @@ export class Renderer {
     } else if (r.kind === 'flora') {
       const pulse = 0.7 + 0.3 * Math.sin(time * 3 + r.phase * 2);
       const g = ctx.createRadialGradient(r.x, r.y, 0, r.x, r.y, r.r * 3.2);
-      g.addColorStop(0, `hsla(${r.hue},95%,72%,${0.85 * a * pulse})`);
+      g.addColorStop(0, `hsla(${r.hue},95%,72%,${(0.45 + 0.45 * night) * a * pulse})`);
       g.addColorStop(1, `hsla(${r.hue},95%,60%,0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -892,11 +1096,32 @@ export class Renderer {
     }
   }
 
-  private drawAgent(a: Agent, opts: RenderOpts) {
+  private drawAgent(a: Agent, opts: RenderOpts, night = 1) {
     const ctx = this.ctx;
     const t = a.traits;
     const pop = Math.min(1, a.spawnT / 0.6);
-    const ease = 1 - Math.pow(1 - pop, 3);
+    const stage = lifeStageOf(a);
+    const grow = stage === 'hatchling' ? 0.6 + 0.4 * Math.min(1, a.age / (a.lifespan * 0.2)) : 1;
+    const ease = (1 - Math.pow(1 - pop, 3)) * grow;
+    if (a.state === 'hunt' && Math.hypot(a.vx, a.vy) > 20) {
+      const g = ctx.createLinearGradient(a.x, a.y, a.x - a.vx * 0.35, a.y - a.vy * 0.35);
+      g.addColorStop(0, 'rgba(255,120,110,0.45)');
+      g.addColorStop(1, 'rgba(255,120,110,0)');
+      ctx.strokeStyle = g;
+      ctx.lineWidth = a.r * 0.9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(a.x - a.vx * 0.35, a.y - a.vy * 0.35);
+      ctx.stroke();
+    }
+    if (stage === 'elder') {
+      ctx.strokeStyle = `rgba(255,226,150,${0.35 + 0.15 * Math.sin(a.phase * 3)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.r * 1.7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     const flying = t.zone === 'sky' || t.bodyShape === 'moth' || t.bodyShape === 'jelly' || t.appendage === 'wings';
     const bob = flying ? Math.sin(a.phase * 2.5) * a.r * 0.18 : 0;
     const dim = opts.highlightSpecies && opts.highlightSpecies !== a.speciesId ? 0.35 : 1;
@@ -916,6 +1141,7 @@ export class Renderer {
       seed: hashString(a.speciesId),
       alpha: dim * (lowEnergy ? 0.7 + 0.3 * Math.sin(a.phase * 6) : 1),
       hue: a.hue,
+      glow: 0.7 + 1.1 * night,
     });
     ctx.restore();
 
@@ -968,6 +1194,7 @@ export class Renderer {
   private drawNameTag(a: Agent, alpha: number, offset = a.r + 14) {
     const ctx = this.ctx;
     const label = a.generation > 1 ? `${a.name} · gen ${a.generation}` : a.name;
+    offset = Math.max(offset, 16);
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.font = '600 12px var(--font-geist-sans), ui-sans-serif, system-ui';
@@ -993,6 +1220,45 @@ export class Renderer {
     const p = e.t / e.life;
     const inv = 1 - p;
     switch (e.kind) {
+      case 'wisp': {
+        const x2 = e.x2 ?? e.x;
+        const y2 = e.y2 ?? e.y;
+        for (let i = 0; i < 5; i++) {
+          const u = Math.min(1, p * 1.3 + i * 0.08);
+          const x = e.x + (x2 - e.x) * u + Math.sin(u * 9 + i) * 4;
+          const y = e.y + (y2 - e.y) * u;
+          ctx.fillStyle = rgba(e.color, inv * 0.8);
+          ctx.beginPath();
+          ctx.arc(x, y, 2.4 * inv + 0.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'bubbles': {
+        ctx.strokeStyle = rgba(e.color, inv * 0.8);
+        ctx.lineWidth = 1;
+        for (let i = 0; i < 7; i++) {
+          ctx.beginPath();
+          ctx.arc(e.x + Math.sin(i * 2.3 + p * 6) * 10 + (i - 3) * 4, e.y - p * (40 + i * 8), 1.5 + (i % 3), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'spotlight': {
+        const a = Math.min(1, p * 6) * inv;
+        const g = ctx.createLinearGradient(e.x, e.y - e.size * 3, e.x, e.y + e.size * 0.4);
+        g.addColorStop(0, rgba(e.color, 0));
+        g.addColorStop(1, rgba(e.color, 0.22 * a));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(e.x - e.size * 0.25, e.y - e.size * 3);
+        ctx.lineTo(e.x + e.size * 0.25, e.y - e.size * 3);
+        ctx.lineTo(e.x + e.size * 0.7, e.y + e.size * 0.4);
+        ctx.lineTo(e.x - e.size * 0.7, e.y + e.size * 0.4);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
       case 'ripple': {
         ctx.strokeStyle = rgba(e.color, inv * 0.8);
         ctx.lineWidth = 2 + inv * 2;
@@ -1106,9 +1372,11 @@ export function renderPortrait(canvas: HTMLCanvasElement, t: CreatureTraits, pha
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const r = Math.min(w, h) * (t.bodyShape === 'serpent' ? 0.16 : 0.24);
+  const bespoke = typeof (t as CreatureTraits & { customSvg?: string }).customSvg === 'string';
+  const serp = t.bodyShape === 'serpent' && !bespoke;
+  const r = Math.min(w, h) * (serp ? 0.16 : 0.24);
   ctx.save();
-  ctx.translate(w / 2 + (t.bodyShape === 'serpent' ? r * 1.6 : 0), h / 2 + (t.bodyShape === 'crab' ? r * 0.2 : 0));
+  ctx.translate(w / 2 + (serp ? r * 1.6 : 0), h / 2 + (t.bodyShape === 'crab' && !bespoke ? r * 0.2 : 0));
   drawCreature(ctx, t, {
     r,
     phase,

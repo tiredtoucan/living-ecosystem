@@ -45,7 +45,7 @@ export default function SpawnBar({
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         maxLength={140}
-        placeholder={`Type any creature into existence… “${PROMPT_EXAMPLES[exampleIdx]}”`}
+        placeholder={`Type any creature… “${PROMPT_EXAMPLES[exampleIdx]}”`}
         className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-white placeholder:text-white/40 focus:outline-none"
         aria-label="Describe a creature"
         disabled={busy}

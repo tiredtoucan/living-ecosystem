@@ -2,6 +2,7 @@
 
 import { Crown, Skull, X } from 'lucide-react';
 import type { Agent, Species } from '@/lib/simulation';
+import { activePeriodOf, extras, lifeStageOf } from '@/lib/simulation';
 import CreaturePortrait from './CreaturePortrait';
 
 const DIET_LABEL: Record<string, string> = {
@@ -55,6 +56,12 @@ export default function Inspector({
   const living = roster.filter((s) => !s.extinct && s.alive > 0).sort((a, b) => b.alive - a.alive);
   const extinct = roster.filter((s) => s.extinct || s.alive === 0);
   const t = species?.record.traits;
+  const ex = t ? extras(t) : null;
+  const stage = agent ? lifeStageOf(agent) : null;
+  const HABITAT: Record<string, string> = { cloud_shelf: 'Cloud shelf', fungi_grove: 'Fungi grove', meadow: 'Meadow', lagoon: 'Lagoon', canopy: 'Canopy' };
+  const ZONE_HABITAT: Record<string, string> = { sky: 'Cloud shelf', canopy: 'Canopy', ground: 'Meadow', water: 'Lagoon', any: 'Roamer' };
+  const habitat = ex?.habitat ? HABITAT[ex.habitat] ?? ex.habitat : t ? ZONE_HABITAT[t.zone] : '';
+  const cycle = t ? activePeriodOf(t) : 'diurnal';
 
   return (
     <aside
@@ -95,8 +102,10 @@ export default function Inspector({
                   {agent && agent.generation > 1 ? ` · gen ${agent.generation}` : ''}
                 </p>
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  <span className="chip">{DIET_LABEL[t.diet] ?? t.diet}</span>
-                  <span className="chip capitalize">{t.zone === 'any' ? 'Roamer' : t.zone}</span>
+                  {stage && (
+                    <span className={`chip capitalize ${stage === 'elder' ? '!text-amber-200' : stage === 'hatchling' ? '!text-sky-200' : ''}`}>{stage}</span>
+                  )}
+                  <span className="chip">{habitat}</span>
                   {species.extinct || species.alive === 0 ? (
                     <span className="chip !text-slate-300">Extinct</span>
                   ) : (
@@ -116,6 +125,23 @@ export default function Inspector({
                 {t.behaviorQuirk}
               </p>
             )}
+
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-xl bg-white/[0.04] px-3 py-2.5 text-[12px]">
+              <span className="text-white/45">Diet</span>
+              <span className="text-right text-white/85">{DIET_LABEL[t.diet] ?? t.diet}</span>
+              {ex?.preferredFood && (
+                <>
+                  <span className="text-white/45">Craves</span>
+                  <span className="text-right text-white/85">{ex.preferredFood}</span>
+                </>
+              )}
+              <span className="text-white/45">Active</span>
+              <span className="text-right capitalize text-white/85">{cycle}</span>
+              <span className="text-white/45">Age</span>
+              <span className="text-right tabular-nums text-white/85">
+                {agent ? `${Math.round(agent.age)}s of ~${Math.round(agent.lifespan)}s` : '—'}
+              </span>
+            </div>
 
             <div className="grid grid-cols-3 gap-2">
               <Stat label="Energy" value={agent ? `${Math.max(0, Math.round(agent.energy))}%` : '—'} />

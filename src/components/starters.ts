@@ -61,9 +61,9 @@ export const STARTER_SPECIES: CreatureRecord[] = [
 ];
 
 export const PROMPT_EXAMPLES = [
-  'a shy neon crab that eats clouds',
-  'a grumpy jellyfish that hunts moths',
-  'tiny gossiping glow-beetles',
-  'a sleepy serpent made of moss',
-  'a disco orb that only eats leftovers',
+  'a shy neon crab',
+  'a grumpy cloud jelly',
+  'gossiping glow-beetles',
+  'a sleepy moss serpent',
+  'a disco orb',
 ];

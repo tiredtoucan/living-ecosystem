@@ -95,7 +95,59 @@ export const WORLD_EVENT_INFO: Record<WorldEventKind, { label: string; blurb: st
   'night-chill': { label: 'Night Chill', blurb: 'A frost settles. Creatures slow and food grows scarce.' },
 };
 
-export type EffectKind = 'ripple' | 'sparkle' | 'heart' | 'burst' | 'ghost' | 'label';
+export type EffectKind = 'ripple' | 'sparkle' | 'heart' | 'burst' | 'ghost' | 'label' | 'wisp' | 'bubbles' | 'spotlight';
+
+export type PlantKind = 'mushroom' | 'tree' | 'fern' | 'flower' | 'bush' | 'kelp' | 'coral';
+
+export interface Plant {
+  id: number;
+  kind: PlantKind;
+  nx: number;
+  depth: number;
+  h: number;
+  hue: number;
+  bend: number;
+  bendV: number;
+  phase: number;
+  bloom: number;
+}
+
+export type ActivePeriod = 'diurnal' | 'nocturnal' | 'crepuscular';
+export type LifeStage = 'hatchling' | 'adult' | 'elder';
+export type DayPhase = 'Dawn' | 'Day' | 'Dusk' | 'Night';
+
+export const DAY_LENGTH = 100;
+const PHASE_STARTS: [DayPhase, number][] = [
+  ['Dawn', 0.94],
+  ['Day', 0.06],
+  ['Dusk', 0.42],
+  ['Night', 0.56],
+];
+
+/** Optional v2 trait fields (added server-side); accessed defensively. */
+export interface TraitExtras {
+  activePeriod?: ActivePeriod;
+  habitat?: string;
+  preferredFood?: string;
+  customSvg?: string;
+}
+export function extras(t: CreatureTraits): TraitExtras {
+  return t as CreatureTraits & TraitExtras;
+}
+export function activePeriodOf(t: CreatureTraits): ActivePeriod {
+  const v = extras(t).activePeriod;
+  if (v === 'diurnal' || v === 'nocturnal' || v === 'crepuscular') return v;
+  if (t.pattern === 'glow' || t.diet === 'cloud-eater') return 'nocturnal';
+  if (t.aggression >= 7) return 'crepuscular';
+  return 'diurnal';
+}
+export function lifeStageOf(a: Agent): LifeStage {
+  const f = a.age / a.lifespan;
+  return f < 0.2 ? 'hatchling' : f > 0.75 ? 'elder' : 'adult';
+}
+export function groundLineY(x: number, H: number) {
+  return H * ZONE_BANDS.ground[0] - 6 + Math.sin(x * 0.012) * 8 + Math.sin(x * 0.041) * 3;
+}
 
 export interface Effect {
   kind: EffectKind;
@@ -108,15 +160,17 @@ export interface Effect {
   size: number;
   text?: string;
   agent?: Agent;
+  x2?: number;
+  y2?: number;
 }
 
 /* ------------------------------------------------------------------ */
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 56;
-const POPULATION_FLOOR = 14;
-const MIN_LIVING_SPECIES = 3;
+const CARRYING_CAPACITY = 80;
+const POPULATION_FLOOR = 22;
+const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
 export const ZONE_BANDS: Record<Zone, [number, number]> = {
@@ -219,7 +273,7 @@ export function normalizeTraits(t: Partial<CreatureTraits> | null | undefined): 
 }
 
 export function creatureRadius(size: number) {
-  return 8 + size * 1.9;
+  return 4.5 + size * 1.0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -236,6 +290,9 @@ export class Ecosystem {
   species = new Map<string, Species>();
   onEvent?: (e: SimEvent) => void;
   world: WorldState | null = null;
+  plants: Plant[] = [];
+  dayClock = DAY_LENGTH * 0.12;
+  private warpTo: number | null = null;
 
   private nextId = 1;
   private floorTimer = 0;
@@ -244,7 +301,139 @@ export class Ecosystem {
   constructor(W: number, H: number) {
     this.W = Math.max(320, W);
     this.H = Math.max(320, H);
+    this.generatePlants();
     this.seedResources();
+  }
+
+  /* ---------------- plants ---------------- */
+
+  private generatePlants() {
+    let seed = 1337;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const W = this.W;
+    const plants: Plant[] = [];
+    const add = (kind: PlantKind, nx: number, h: number, hue: number, depth = rnd() * 22) =>
+      plants.push({ id: this.nextId++, kind, nx, depth, h, hue, bend: 0, bendV: 0, phase: rnd() * 10, bloom: 0 });
+    const dens = clamp(W / 1440, 0.5, 1.6);
+    for (let i = 0; i < Math.round(6 * dens); i++) add('mushroom', 0.02 + rnd() * 0.3, 70 + rnd() * 120, rnd() < 0.5 ? 265 : 175);
+    for (let i = 0; i < Math.round(6 * dens); i++) add('tree', 0.55 + rnd() * 0.43, 150 + rnd() * 120, 150 + rnd() * 40);
+    add('tree', 0.36 + rnd() * 0.12, 160 + rnd() * 60, 160);
+    for (let i = 0; i < Math.round(26 * dens); i++) add('flower', 0.08 + rnd() * 0.84, 12 + rnd() * 22, [320, 50, 190, 280, 20][i % 5]);
+    for (let i = 0; i < Math.round(12 * dens); i++) add('fern', rnd(), 20 + rnd() * 26, 120 + rnd() * 40);
+    for (let i = 0; i < Math.round(8 * dens); i++) add('bush', 0.2 + rnd() * 0.75, 16 + rnd() * 14, 130 + rnd() * 30);
+    for (let i = 0; i < Math.round(22 * dens); i++) add('kelp', rnd(), 30 + rnd() * 60, 150 + rnd() * 30, 0);
+    for (let i = 0; i < Math.round(9 * dens); i++) add('coral', rnd(), 14 + rnd() * 18, [330, 15, 285][i % 3], 0);
+    plants.sort((a, b) => a.depth - b.depth);
+    this.plants = plants;
+  }
+
+  plantBase(p: Plant): [number, number] {
+    const x = p.nx * this.W;
+    if (p.kind === 'kelp' || p.kind === 'coral') return [x, this.H + 2];
+    return [x, groundLineY(x, this.H) + 4 + p.depth];
+  }
+
+  plantTip(p: Plant): [number, number] {
+    const [x, y] = this.plantBase(p);
+    const h = p.h * this.scale;
+    return [x + p.bend * h * 0.35, y - h];
+  }
+
+  private updatePlants(dt: number) {
+    for (const p of this.plants) {
+      p.phase += dt;
+      p.bloom = Math.max(0, p.bloom - dt * 0.15);
+      const [tx, ty] = this.plantTip(p);
+      const reach = p.kind === 'tree' || p.kind === 'mushroom' ? 34 : 18;
+      for (const a of this.agents) {
+        const dx = a.x - tx;
+        const dy = a.y - ty;
+        if (dx * dx + dy * dy < reach * reach) p.bendV += a.vx * 0.012 * dt * 60 * (1 / Math.max(1, p.h / 60));
+      }
+      const k = p.kind === 'tree' ? 9 : 14;
+      p.bendV += (-p.bend * k - p.bendV * 3.2) * dt;
+      p.bend = clamp(p.bend + p.bendV * dt, -0.9, 0.9);
+    }
+  }
+
+  private plantsNear(x: number, y: number, radius: number, cb: (p: Plant, d: number) => void) {
+    for (const p of this.plants) {
+      const [tx, ty] = this.plantTip(p);
+      const d = Math.hypot(tx - x, ty - y);
+      if (d < radius) cb(p, d);
+    }
+  }
+
+  /** Player nurtures the biosphere by clicking empty space. */
+  nurture(x: number, y: number) {
+    const H = this.H;
+    if (y < H * 0.3) {
+      const c = this.spawnResource('cloud', x, clamp(y, H * 0.05, H * 0.28));
+      c.r = rand(14, 20);
+      this.fx({ kind: 'ripple', x, y, life: 1, color: '#e6dcff', size: 50 });
+    } else if (y < H * 0.82) {
+      for (let i = 0; i < 6; i++) this.spawnResource('flora', x + rand(-36, 36), clamp(y + rand(-24, 24), H * 0.3, H * 0.8));
+      this.plantsNear(x, y, 170, (p, d) => {
+        p.bendV += (p.nx * this.W < x ? -1 : 1) * (3.5 * (1 - d / 170));
+        p.bloom = Math.min(1, p.bloom + 0.6 * (1 - d / 170));
+      });
+      this.fx({ kind: 'sparkle', x, y, life: 0.9, color: '#c6ff7a', color2: '#ffe66d', size: 46 });
+    } else {
+      for (let i = 0; i < 5; i++) this.spawnResource('flora', x + rand(-30, 30), clamp(y + rand(-14, 14), H * 0.84, H * 0.97));
+      this.plantsNear(x, y, 140, (p) => (p.bendV += rand(-2, 2)));
+      this.fx({ kind: 'ripple', x, y, life: 1.4, color: '#8ff0ff', size: 70 });
+      this.fx({ kind: 'ripple', x, y, life: 1.9, color: '#8ff0ff', size: 110 });
+      this.fx({ kind: 'bubbles', x, y, life: 2.2, color: '#c8fbff', size: 30 });
+    }
+  }
+
+  /* ---------------- day / night ---------------- */
+
+  get dayFrac() {
+    return (((this.dayClock / DAY_LENGTH) % 1) + 1) % 1;
+  }
+
+  /** 0 = deep night, 1 = noon. */
+  daylight() {
+    return clamp(0.5 + 0.95 * Math.sin(2 * Math.PI * this.dayFrac), 0, 1);
+  }
+
+  dayNumber() {
+    return Math.floor(this.dayClock / DAY_LENGTH) + 1;
+  }
+
+  dayPhase(): DayPhase {
+    const f = this.dayFrac;
+    if (f >= 0.94 || f < 0.06) return 'Dawn';
+    if (f < 0.42) return 'Day';
+    if (f < 0.56) return 'Dusk';
+    return 'Night';
+  }
+
+  /** Smoothly fast-forwards to the next phase (stage demo stepper). */
+  stepPhase() {
+    const order: DayPhase[] = ['Dawn', 'Day', 'Dusk', 'Night'];
+    const next = order[(order.indexOf(this.dayPhase()) + 1) % 4];
+    const start = PHASE_STARTS.find(([n]) => n === next)![1];
+    let delta = start - this.dayFrac;
+    if (delta <= 0.001) delta += 1;
+    const into = next === 'Night' ? 0.08 : next === 'Day' ? 0.12 : 0.03;
+    this.warpTo = this.dayClock + (delta + into) * DAY_LENGTH;
+  }
+
+  activity(t: CreatureTraits) {
+    const d = this.daylight();
+    switch (activePeriodOf(t)) {
+      case 'nocturnal':
+        return 0.6 + 0.5 * (1 - d);
+      case 'crepuscular':
+        return 0.65 + 0.5 * (1 - Math.abs(d - 0.5) * 2);
+      default:
+        return 0.6 + 0.5 * d;
+    }
   }
 
   /* ---------------- world geometry ---------------- */
@@ -304,13 +493,16 @@ export class Ecosystem {
   setSpecies(records: CreatureRecord[]) {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
-    const living = alive.slice(0, 22);
-    const founders = clamp(Math.round(40 / Math.max(1, living.length)), 2, 5);
+    const living = alive.slice(0, 24);
+    const founders = clamp(Math.round(58 / Math.max(1, living.length)), 3, 7);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
       this.species.set(rec.id, this.makeSpecies(rec, true));
     }
+    // bespoke AI-drawn species are the showpiece: bring back a few lost ones
+    const bespoke = extinct.filter((r) => typeof extras(normalizeTraits(r.traits)).customSvg === 'string').slice(0, 3);
+    for (const rec of bespoke) this.revive(rec.id, false);
     // Make sure the world is never empty on second 0.
     if (this.stats().species < MIN_LIVING_SPECIES) {
       const pool = extinct.slice(0, MIN_LIVING_SPECIES - this.stats().species);
@@ -358,14 +550,15 @@ export class Ecosystem {
     const made: Agent[] = [];
     for (let i = 0; i < count; i++) {
       const a = this.createAgent(sp, cx + rand(-50, 50), cy + rand(-30, 30), sp.record.generation ?? 1, t);
-      if (opts.randomAge) a.age = rand(0, a.lifespan * 0.35);
+      a.age = opts.randomAge ? rand(0.12, 0.5) * a.lifespan : a.lifespan * 0.2;
       made.push(a);
     }
     if (opts.celebrate !== false) {
       this.fx({ kind: 'ripple', x: cx, y: cy, life: 1.6, color: t.primaryColor, size: 140 });
       this.fx({ kind: 'ripple', x: cx, y: cy, life: 2.2, color: t.accentColor, size: 220 });
       this.fx({ kind: 'sparkle', x: cx, y: cy, life: 1.2, color: t.accentColor, color2: t.primaryColor, size: 70 });
-      this.fx({ kind: 'label', x: cx, y: cy - 40, life: 6, color: t.primaryColor, size: 1, text: sp.record.name });
+      this.fx({ kind: 'label', x: cx, y: cy - 34, life: 6, color: t.primaryColor, size: 1, text: sp.record.name });
+      this.fx({ kind: 'spotlight', x: cx, y: cy, life: 4, color: t.primaryColor, size: 90 });
     }
     this.onEvent?.({ type: 'spawn', species: sp, agents: made });
     return sp;
@@ -466,7 +659,18 @@ export class Ecosystem {
       const [t, b] = this.band(zone);
       r.x = x ?? rand(12, this.W - 12);
       r.y = y ?? rand(t, b);
-      r.r = rand(2.5, 4.8);
+      if (x == null && this.plants.length && Math.random() < 0.75) {
+        const kinds: PlantKind[] = zone === 'canopy' ? ['tree', 'mushroom'] : zone === 'ground' ? ['bush', 'fern', 'flower', 'mushroom'] : ['kelp', 'coral'];
+        const pool = this.plants.filter((p) => kinds.includes(p.kind));
+        if (pool.length) {
+          const p = pool[Math.floor(Math.random() * pool.length)];
+          const [tx, ty] = this.plantTip(p);
+          const spread = p.kind === 'tree' ? 30 : p.kind === 'mushroom' ? 22 : 10;
+          r.x = clamp(tx + rand(-spread, spread), 8, this.W - 8);
+          r.y = clamp(ty + rand(-spread * 0.6, spread * 0.6), t - 30, b + 10);
+        }
+      }
+      r.r = rand(2, 4);
       r.value = 21;
       r.life = rand(50, 90);
       r.hue = zone === 'canopy' ? (Math.random() < 0.5 ? 300 : 190) : zone === 'ground' ? rand(85, 140) : rand(170, 200);
@@ -565,7 +769,8 @@ export class Ecosystem {
       a.blink = Math.max(0, a.blink - dt * 7);
 
       const vision = (60 + t.vision * 20) * s;
-      const maxSpeed = (22 + t.speed * 9) * s * wm.speed;
+      const stage = lifeStageOf(a);
+      const maxSpeed = (20 + t.speed * 8) * s * wm.speed * this.activity(t) * (stage === 'elder' ? 0.78 : 1);
       const [bt, bb] = this.band(t.zone);
 
       let dx = 0;
@@ -607,9 +812,10 @@ export class Ecosystem {
       const readyToBreed =
         a.breedCooldown <= 0 &&
         a.age > 6 &&
+        stage !== 'hatchling' &&
         !(t.diet === 'carnivore' && carnivoreHeavy) &&
         a.energy > (t.diet === 'carnivore' ? 80 : 64) &&
-        (total < CARRYING_CAPACITY || (this.species.get(a.speciesId)?.alive ?? 0) < 4) &&
+        (total < CARRYING_CAPACITY || (this.species.get(a.speciesId)?.alive ?? 0) < 5) &&
         total < CARRYING_CAPACITY + 10;
 
       for (let j = 0; j < agents.length; j++) {
@@ -730,7 +936,19 @@ export class Ecosystem {
             speedMul = a.energy < 30 ? 0.95 : 0.72;
             lookTX = best.x;
             lookTY = best.y;
-            if (d < a.r + best.r + 2) {
+            if (best.kind === 'cloud' && d < a.r + best.r + 26) {
+              if (a.eatFlash <= 0.2) {
+                const v = this.foodValue(t.diet, best.kind);
+                a.energy = Math.min(100, a.energy + 11 * v);
+                a.meals++;
+                a.eatFlash = 1;
+                const sp = this.species.get(a.speciesId);
+                if (sp) sp.meals++;
+                best.r -= 2.2;
+                if (best.r < 6) best.life = 0;
+                this.fx({ kind: 'wisp', x: best.x, y: best.y, x2: a.x, y2: a.y, life: 0.9, color: '#efe6ff', size: 6 });
+              }
+            } else if (d < a.r + best.r + 2) {
               const v = this.foodValue(t.diet, best.kind);
               a.energy = Math.min(100, a.energy + best.value * v);
               a.meals++;
@@ -738,7 +956,8 @@ export class Ecosystem {
               const sp = this.species.get(a.speciesId);
               if (sp) sp.meals++;
               best.life = 0;
-              this.fx({ kind: 'sparkle', x: best.x, y: best.y, life: 0.7, color: t.accentColor, color2: '#ffffff', size: 18 + a.r });
+              this.fx({ kind: 'sparkle', x: best.x, y: best.y, life: 0.7, color: t.accentColor, color2: '#ffffff', size: 12 + a.r });
+              this.plantsNear(best.x, best.y, 40, (p) => (p.bendV += (Math.random() - 0.5) * 2));
             }
           }
         }
@@ -775,6 +994,11 @@ export class Ecosystem {
     // purge dead
     if (agents.some((a) => a.dead)) this.agents = agents.filter((a) => !a.dead);
 
+    if (this.warpTo != null) {
+      this.dayClock = Math.min(this.warpTo, this.dayClock + dt * 28);
+      if (this.dayClock >= this.warpTo) this.warpTo = null;
+    } else this.dayClock += dt;
+    this.updatePlants(dt);
     this.updateWorld(dt);
     this.updateResources(dt);
     this.updateEffects(dt);
@@ -825,10 +1049,10 @@ export class Ecosystem {
   private breed(a: Agent, partner: Agent | null) {
     const sp = this.species.get(a.speciesId);
     if (!sp) return;
-    const underdog = sp.alive < 4;
+    const underdog = sp.alive < 5;
     if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 6 : 13;
+    const speciesCap = t.diet === 'carnivore' ? 9 : 18;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;
@@ -888,6 +1112,11 @@ export class Ecosystem {
     this.fx({ kind: 'ghost', x: a.x, y: a.y, life: 1.6, color: a.traits.primaryColor, size: a.r, agent: { ...a } });
     const motes = cause === 'eaten' ? 1 : 2 + Math.floor(a.traits.size / 4);
     for (let k = 0; k < motes; k++) this.spawnResource('detritus', a.x + rand(-10, 10), a.y + rand(-8, 8));
+    if (cause === 'old age') {
+      for (let k = 0; k < 4; k++) this.spawnResource('flora', a.x + rand(-30, 30), clamp(a.y + rand(-20, 20), this.H * 0.3, this.H * 0.97));
+      this.plantsNear(a.x, a.y, 150, (p, d) => (p.bloom = Math.min(1, p.bloom + 0.8 * (1 - d / 150))));
+      this.fx({ kind: 'sparkle', x: a.x, y: a.y, life: 1.4, color: '#ffe8a3', color2: '#c6ff7a', size: 40 });
+    }
     if (!sp) return;
     sp.alive = Math.max(0, sp.alive - 1);
     sp.deaths++;
@@ -932,7 +1161,7 @@ export class Ecosystem {
     const tc = this.targetCounts();
     // regenerate: steady trickle + faster when depleted
     const wm = this.worldMods();
-    const floraRate = (3.5 + Math.max(0, tc.flora - flora) * 0.12) * wm.flora;
+    const floraRate = (3.5 + Math.max(0, tc.flora - flora) * 0.12) * wm.flora * (0.55 + 0.8 * this.daylight());
     const cloudRate = 0.4 + Math.max(0, tc.cloud - clouds) * 0.25;
     if (flora < tc.flora * 1.15 && Math.random() < floraRate * dt) this.spawnResource('flora');
     if (flora < tc.flora * 0.6 && Math.random() < floraRate * dt) this.spawnResource('flora');

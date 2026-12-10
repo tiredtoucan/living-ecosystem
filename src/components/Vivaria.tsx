@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Leaf, QrCode } from 'lucide-react';
+import { Leaf, Moon, QrCode, Sun, Sunrise, Sunset } from 'lucide-react';
 import type { CreatureRecord, CreaturesListResponse, EcosystemEvent, SynthesizeResponse } from '@/lib/types';
 import { Ecosystem, SimEvent, Species, WORLD_EVENT_INFO } from '@/lib/simulation';
 import type { WorldEventKind } from '@/lib/simulation';
@@ -22,8 +22,12 @@ function isRemote(id: string) {
   return !id.startsWith('local-');
 }
 
+let onlineCount = 1;
+
 function patch(body: Record<string, unknown>) {
   if (typeof body.id !== 'string' || !isRemote(body.id)) return;
+  // many open tabs run their own sim: only ~1 in N reports, so the room doesn't flood Realtime
+  if (Math.random() > 1 / Math.max(1, onlineCount)) return;
   fetch('/api/creatures', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -40,6 +44,9 @@ export default function Vivaria() {
   const worldChannelRef = useRef<RealtimeChannel | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [world, setWorld] = useState<{ kind: WorldEventKind; progress: number } | null>(null);
+  const [clock, setClock] = useState<{ day: number; phase: string }>({ day: 1, phase: 'Day' });
+  const [hero, setHero] = useState(true);
+  const dragRef = useRef<{ down: boolean; moved: boolean; last: number }>({ down: false, moved: false, last: 0 });
 
   const [stats, setStats] = useState({ species: 0, alive: 0 });
   const [online, setOnline] = useState(1);
@@ -140,6 +147,11 @@ export default function Vivaria() {
         const s = eco.stats();
         setStats({ species: s.species, alive: s.alive });
         setWorld(eco.world ? { kind: eco.world.kind, progress: Math.max(0, 1 - eco.world.t / eco.world.duration) } : null);
+        setClock((c) => {
+          const day = eco.dayNumber();
+          const phase = eco.dayPhase();
+          return c.day === day && c.phase === phase ? c : { day, phase };
+        });
         setTick((x) => x + 1);
       }
       raf = requestAnimationFrame(loop);
@@ -206,7 +218,9 @@ export default function Vivaria() {
     const presence = sb.channel('vivaria-live', { config: { presence: { key } } });
     presence
       .on('presence', { event: 'sync' }, () => {
-        setOnline(Math.max(1, Object.keys(presence.presenceState()).length));
+        const n = Math.max(1, Object.keys(presence.presenceState()).length);
+        onlineCount = n;
+        setOnline(n);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') await presence.track({ at: Date.now() });
@@ -241,18 +255,43 @@ export default function Vivaria() {
   }, []);
 
   useEffect(() => {
+    const id = setTimeout(() => setHero(false), 7500);
+    return () => clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(null), 3800);
     return () => clearTimeout(id);
   }, [toast]);
 
   /* ---------------- interactions ---------------- */
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    dragRef.current = { down: true, moved: false, last: performance.now() };
+    setHero(false);
+    void e;
+  };
+
+  const onPointerUp = () => {
+    dragRef.current.down = false;
+  };
+
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const eco = ecoRef.current;
     if (!eco) return;
+    const d = dragRef.current;
+    if (d.down) {
+      const now = performance.now();
+      if (now - d.last > 140) {
+        d.last = now;
+        d.moved = true;
+        eco.nurture(e.clientX, e.clientY);
+      }
+      return;
+    }
     const hit = eco.hitTest(e.clientX, e.clientY);
     hoverRef.current = hit?.id ?? null;
-    e.currentTarget.style.cursor = hit ? 'pointer' : 'default';
+    e.currentTarget.style.cursor = hit ? 'pointer' : 'crosshair';
   };
 
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -260,13 +299,18 @@ export default function Vivaria() {
     if (!eco) return;
     const hit = eco.hitTest(e.clientX, e.clientY);
     if (hit) select(hit.speciesId, hit.id);
-    else select(null, null, false);
+    else {
+      if (!dragRef.current.moved) eco.nurture(e.clientX, e.clientY);
+      select(null, null, false);
+    }
+    dragRef.current.moved = false;
   };
 
   const onSpawn = useCallback(
     async (prompt: string, creatorName: string) => {
       const eco = ecoRef.current;
       setBusy(true);
+      setHero(false);
       if (eco) eco.fx({ kind: 'ripple', x: eco.W / 2, y: eco.H * 0.6, life: 1.4, color: '#9be7ff', size: 120 });
       try {
         const res = await fetch('/api/synthesize', {
@@ -279,7 +323,9 @@ export default function Vivaria() {
         const rec = data.creature;
         if (!rec?.id) throw new Error('no creature');
         if (eco) {
-          if (!eco.hasSpecies(rec.id)) eco.addSpecies(rec, { founders: 3, celebrate: true });
+          if (!eco.hasSpecies(rec.id)) eco.addSpecies(rec, { founders: 4, celebrate: true });
+          // the selected nametag replaces the floating spawn label (no stacked duplicate)
+          eco.effects = eco.effects.filter((fx) => !(fx.kind === 'label' && fx.text === rec.name));
           const first = eco.firstOfSpecies(rec.id);
           select(rec.id, first?.id ?? null);
         }
@@ -348,7 +394,29 @@ export default function Vivaria() {
 
   return (
     <main className="fixed inset-0 overflow-hidden bg-[#060818] text-white">
-      <canvas ref={canvasRef} className="absolute inset-0 block" onPointerMove={onPointerMove} onClick={onClick} />
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0 block touch-none"
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerUp}
+        onPointerMove={onPointerMove}
+        onClick={onClick}
+      />
+
+      <div
+        className={`pointer-events-none absolute inset-x-0 top-[30%] z-[5] flex flex-col items-center px-6 text-center transition-all duration-1000 ${
+          hero ? 'opacity-100' : 'translate-y-[-8px] opacity-0'
+        }`}
+        style={{ transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+      >
+        <h1 className="hero-title text-[clamp(28px,5vw,56px)] font-semibold leading-[1.05] tracking-tight text-white">
+          Type any creature.
+          <br />
+          Watch it come alive.
+        </h1>
+        <p className="mt-3 text-[clamp(13px,1.4vw,16px)] text-white/70">It hunts, breeds, or goes extinct in a world shared with everyone here.</p>
+      </div>
 
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-col items-start gap-2">
         <div className="pointer-events-auto glass flex items-center gap-2.5 rounded-full py-1.5 pl-2 pr-4">
@@ -358,16 +426,37 @@ export default function Vivaria() {
           <span className="text-[15px] font-semibold tracking-tight">Vivaria</span>
           <span className="h-4 w-px bg-white/15" />
           <span className="text-[12.5px] tabular-nums text-white/70">
-            <b className="font-semibold text-white">{stats.species}</b> species · <b className="font-semibold text-white">{stats.alive}</b> alive ·{' '}
-            <b className="font-semibold text-emerald-300">{online}</b> online
+            <span className="hidden sm:inline">
+              <b className="font-semibold text-white">{stats.species}</b> species ·{' '}
+            </span>
+            <b className="font-semibold text-white">{stats.alive}</b> alive ·{' '}
+            <b className="font-semibold text-emerald-300">{online}</b> <span className="hidden sm:inline">online</span>
+            <span className="sm:hidden">here</span>
           </span>
         </div>
+        <button
+          type="button"
+          onClick={() => ecoRef.current?.stepPhase()}
+          title="Skip to the next time of day"
+          className="pointer-events-auto glass flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-white/85 hover:text-white"
+        >
+          {clock.phase === 'Day' ? (
+            <Sun size={14} className="text-amber-200" />
+          ) : clock.phase === 'Night' ? (
+            <Moon size={14} className="text-indigo-200" />
+          ) : clock.phase === 'Dawn' ? (
+            <Sunrise size={14} className="text-orange-200" />
+          ) : (
+            <Sunset size={14} className="text-pink-200" />
+          )}
+          Day {clock.day} · {clock.phase}
+        </button>
         <div className="pointer-events-auto">
           <Chronicle events={events} now={now} />
         </div>
       </div>
 
-      <div className="absolute right-3 top-3 z-10 flex items-center gap-2">
+      <div className="absolute right-3 top-[58px] z-10 flex items-center gap-2 sm:top-3">
         <WorldEvents active={world?.kind ?? null} progress={world?.progress ?? 0} onTrigger={triggerWorld} />
         <button
           type="button"
@@ -409,7 +498,11 @@ export default function Vivaria() {
       />
 
       <div className="absolute inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2 px-3">
-        {toast && <div className="glass rounded-full px-4 py-1.5 text-[12.5px] text-white/85">{toast}</div>}
+        {toast ? (
+          <div className="glass rounded-full px-4 py-1.5 text-[12.5px] text-white/85">{toast}</div>
+        ) : (
+          <div className="rounded-full bg-[#0e102a]/40 px-3 py-1 text-[11.5px] text-white/50 backdrop-blur-sm">Click sky, foliage, or lagoon to nurture</div>
+        )}
         <SpawnBar onSpawn={onSpawn} busy={busy} />
       </div>
     </main>
