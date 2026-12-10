@@ -2,7 +2,7 @@
 
 import { Crown, Skull, X } from 'lucide-react';
 import type { Agent, Species } from '@/lib/simulation';
-import { activePeriodOf, extras, lifeStageOf } from '@/lib/simulation';
+import { activePeriodOf, extras, lifeStageOf, locomotionOf } from '@/lib/simulation';
 import CreaturePortrait from './CreaturePortrait';
 
 const DIET_LABEL: Record<string, string> = {
@@ -62,6 +62,16 @@ export default function Inspector({
   const ZONE_HABITAT: Record<string, string> = { sky: 'Cloud shelf', canopy: 'Canopy', ground: 'Meadow', water: 'Lagoon', any: 'Roamer' };
   const habitat = ex?.habitat ? HABITAT[ex.habitat] ?? ex.habitat : t ? ZONE_HABITAT[t.zone] : '';
   const cycle = t ? activePeriodOf(t) : 'diurnal';
+  const loco = t ? locomotionOf(t) : 'walker';
+  const STATE_LABEL: Record<string, [string, string]> = {
+    sleep: ['Sleeping', '!text-indigo-200'],
+    forage: ['Foraging', '!text-emerald-200'],
+    hunt: ['Hunting', '!text-red-300'],
+    flee: ['Fleeing', '!text-amber-200'],
+    mate: ['Courting', '!text-pink-200'],
+    wander: ['Roaming', ''],
+  };
+  const st = agent ? STATE_LABEL[agent.state] ?? STATE_LABEL.wander : null;
 
   return (
     <aside
@@ -102,6 +112,7 @@ export default function Inspector({
                   {agent && agent.generation > 1 ? ` · gen ${agent.generation}` : ''}
                 </p>
                 <div className="mt-1.5 flex flex-wrap gap-1">
+                  {st && <span className={`chip ${st[1]}`}>{st[0]}</span>}
                   {stage && (
                     <span className={`chip capitalize ${stage === 'elder' ? '!text-amber-200' : stage === 'hatchling' ? '!text-sky-200' : ''}`}>{stage}</span>
                   )}
@@ -137,10 +148,32 @@ export default function Inspector({
               )}
               <span className="text-white/45">Active</span>
               <span className="text-right capitalize text-white/85">{cycle}</span>
+              <span className="text-white/45">Moves as</span>
+              <span className="text-right capitalize text-white/85">{loco}</span>
               <span className="text-white/45">Age</span>
               <span className="text-right tabular-nums text-white/85">
                 {agent ? `${Math.round(agent.age)}s of ~${Math.round(agent.lifespan)}s` : '—'}
               </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['hatchling', 0.58, 1.35],
+                  ['adult', 1, 1],
+                  ['elder', 1.12, 1],
+                ] as const
+              ).map(([k, sc, es]) => (
+                <div
+                  key={k}
+                  className={`flex flex-col items-center rounded-xl border px-1 pb-1.5 pt-1 transition-colors ${
+                    stage === k ? 'border-white/30 bg-white/[0.09]' : 'border-white/[0.06] bg-white/[0.02]'
+                  }`}
+                >
+                  <CreaturePortrait traits={t} seedKey={species.id + k} scale={sc * 0.8} eyeScale={es} className="h-12 w-full" />
+                  <span className={`text-[10px] capitalize ${stage === k ? 'text-white' : 'text-white/40'} ${k === 'elder' ? '!text-amber-200/80' : ''}`}>{k}</span>
+                </div>
+              ))}
             </div>
 
             <div className="grid grid-cols-3 gap-2">

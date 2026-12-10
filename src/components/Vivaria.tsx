@@ -39,6 +39,9 @@ function patch(body: Record<string, unknown>) {
 export default function Vivaria() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const ecoRef = useRef<Ecosystem | null>(null);
+  const rendererRef = useRef<Renderer | null>(null);
+  const zoomRef = useRef(1);
+  const [zoom, setZoom] = useState(1);
   const selectedRef = useRef<number | null>(null);
   const hoverRef = useRef<number | null>(null);
   const worldChannelRef = useRef<RealtimeChannel | null>(null);
@@ -84,6 +87,7 @@ export default function Vivaria() {
     const renderer = new Renderer(canvas);
     renderer.resize(W, H, window.devicePixelRatio);
     ecoRef.current = eco;
+    rendererRef.current = renderer;
 
     // Reporting of emergent events back to Supabase (throttled).
     const lastBreed = new Map<string, number>();
@@ -140,7 +144,7 @@ export default function Vivaria() {
       const dt = Math.min(0.05, (ts - last) / 1000);
       last = ts;
       eco.step(dt);
-      renderer.render(eco, { selectedId: selectedRef.current, hoverId: hoverRef.current });
+      renderer.render(eco, { selectedId: selectedRef.current, hoverId: hoverRef.current, zoom: zoomRef.current });
       statAcc += dt;
       if (statAcc > 0.5) {
         statAcc = 0;
@@ -289,20 +293,23 @@ export default function Vivaria() {
     dragRef.current.down = false;
   };
 
+  const toWorld = (x: number, y: number): [number, number] => rendererRef.current?.screenToWorld(x, y) ?? [x, y];
+
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const eco = ecoRef.current;
     if (!eco) return;
+    const [wx, wy] = toWorld(e.clientX, e.clientY);
     const d = dragRef.current;
     if (d.down) {
       const now = performance.now();
       if (now - d.last > 140) {
         d.last = now;
         d.moved = true;
-        eco.nurture(e.clientX, e.clientY);
+        eco.nurture(wx, wy);
       }
       return;
     }
-    const hit = eco.hitTest(e.clientX, e.clientY);
+    const hit = eco.hitTest(wx, wy);
     hoverRef.current = hit?.id ?? null;
     e.currentTarget.style.cursor = hit ? 'pointer' : 'crosshair';
   };
@@ -310,10 +317,11 @@ export default function Vivaria() {
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const eco = ecoRef.current;
     if (!eco) return;
-    const hit = eco.hitTest(e.clientX, e.clientY);
+    const [wx, wy] = toWorld(e.clientX, e.clientY);
+    const hit = eco.hitTest(wx, wy);
     if (hit) select(hit.speciesId, hit.id);
     else {
-      if (!dragRef.current.moved) eco.nurture(e.clientX, e.clientY);
+      if (!dragRef.current.moved) eco.nurture(wx, wy);
       select(null, null, false);
     }
     dragRef.current.moved = false;
@@ -448,6 +456,7 @@ export default function Vivaria() {
             <span className="sm:hidden">here</span>
           </span>
         </div>
+        <div className="pointer-events-auto flex items-center gap-2">
         <button
           type="button"
           onClick={() => ecoRef.current?.stepPhase()}
@@ -465,6 +474,19 @@ export default function Vivaria() {
           )}
           Day {clock.day} · {clock.phase}
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            const z = zoomRef.current === 1 ? 2 : 1;
+            zoomRef.current = z;
+            setZoom(z);
+          }}
+          title="Terrarium lens: zoom in on the selected creature"
+          className="glass rounded-full px-3 py-1.5 text-[12.5px] font-semibold tabular-nums text-white/85 hover:text-white"
+        >
+          {zoom === 1 ? '1×' : '2×'}
+        </button>
+        </div>
         <div className="pointer-events-auto">
           <Chronicle events={events} now={now} />
         </div>
