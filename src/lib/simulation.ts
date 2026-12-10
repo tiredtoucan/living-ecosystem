@@ -178,21 +178,21 @@ export interface Effect {
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 76;
-const POPULATION_FLOOR = 22;
+const CARRYING_CAPACITY = 60;
+const POPULATION_FLOOR = 20;
 const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
 export const ZONE_BANDS: Record<Zone, [number, number]> = {
-  sky: [0.06, 0.3],
-  canopy: [0.26, 0.5],
-  ground: [0.56, 0.72],
-  water: [0.77, 0.93],
+  sky: [0.06, 0.32],
+  canopy: [0.3, 0.6],
+  ground: [0.66, 0.78],
+  water: [0.8, 0.94],
   any: [0.08, 0.9],
 };
 
 /** Water surface (fraction of height) for the cutaway lagoon. */
-export const WATER_FRAC = 0.73;
+export const WATER_FRAC = 0.77;
 
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -201,10 +201,10 @@ const smooth = (a: number, b: number, x: number) => {
 
 /** Cross-section terrain height (fraction of H) at normalised x: ridge → meadow → lagoon basin. */
 export function terrainFrac(nx: number) {
-  const base = 0.565 + 0.022 * Math.sin(nx * 17 + 1) + 0.01 * Math.sin(nx * 43 + 2);
-  const meadow = smooth(0.28, 0.62, nx) * 0.085;
-  const basin = smooth(0.66, 0.8, nx) * 0.31;
-  return Math.min(0.94, base + meadow + basin);
+  const base = 0.68 + 0.018 * Math.sin(nx * 17 + 1) + 0.008 * Math.sin(nx * 43 + 2);
+  const meadow = smooth(0.28, 0.62, nx) * 0.06;
+  const basin = smooth(0.66, 0.8, nx) * 0.24;
+  return Math.min(0.955, base + meadow + basin);
 }
 
 let SHORE_NX = 0.7;
@@ -633,7 +633,7 @@ export class Ecosystem {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
     const living = alive.slice(0, 24);
-    const founders = clamp(Math.round(58 / Math.max(1, living.length)), 3, 7);
+    const founders = clamp(Math.round(48 / Math.max(1, living.length)), 3, 6);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
@@ -934,7 +934,7 @@ export class Ecosystem {
       const loco = locomotionOf(t);
       let [bt, bb] = this.band(t.zone);
       if (loco === 'swimmer') [bt, bb] = [this.waterY + 12, this.H * 0.92];
-      if (loco === 'flier' && t.zone !== 'sky' && t.zone !== 'canopy') [bt, bb] = [this.H * 0.1, this.H * 0.45];
+      if (loco === 'flier' && t.zone !== 'sky' && t.zone !== 'canopy') [bt, bb] = [this.H * 0.1, this.H * 0.56];
 
       let dx = 0;
       let dy = 0;
@@ -991,7 +991,7 @@ export class Ecosystem {
         if (d2 > vision * vision) continue;
         const d = Math.sqrt(d2) || 0.001;
 
-        const minD = a.r + o.r + (o.speciesId === a.speciesId ? 12 : 5);
+        const minD = a.r + o.r + (o.speciesId === a.speciesId ? 20 : 6);
         if (d < minD) {
           sepX -= (ox / d) * (minD - d) / minD;
           sepY -= (oy / d) * (minD - d) / minD;
@@ -1021,7 +1021,7 @@ export class Ecosystem {
         }
       }
 
-      dx += sepX * 2.2;
+      dx += sepX * 3;
       dy += sepY * 2.2;
 
       if (flockN > 0) {
@@ -1060,12 +1060,13 @@ export class Ecosystem {
               a.vx *= 0.5;
               a.vy *= 0.5;
               speedMul = 0;
+              a.blink = 1;
             }
           }
-        } else if (loco === 'swimmer') {
-          dy += 0.6;
+        } else {
+          if (loco === 'swimmer') dy += 0.6;
+          a.blink = 1;
         }
-        a.blink = 1;
       } else if (threat) {
         a.state = 'flee';
         const fx = a.x - threat.x;
@@ -1253,7 +1254,7 @@ export class Ecosystem {
     const underdog = sp.alive < 5;
     if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 9 : 17;
+    const speciesCap = t.diet === 'carnivore' ? 7 : 14;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;

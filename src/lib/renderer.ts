@@ -624,8 +624,8 @@ export class Renderer {
 
     // back layer: misty distant forest silhouettes
     const layers: [number, string][] = dayMode
-      ? [[H * 0.47, 'rgba(120,160,200,0.45)'], [H * 0.52, 'rgba(80,130,140,0.55)']]
-      : [[H * 0.47, 'rgba(48,34,104,0.55)'], [H * 0.52, 'rgba(26,34,72,0.75)']];
+      ? [[H * 0.58, 'rgba(120,160,200,0.45)'], [H * 0.64, 'rgba(80,130,140,0.55)']]
+      : [[H * 0.58, 'rgba(48,34,104,0.55)'], [H * 0.64, 'rgba(26,34,72,0.75)']];
     for (const [base, color] of layers) {
       g.fillStyle = color;
       g.beginPath();
@@ -699,6 +699,29 @@ export class Renderer {
       g.stroke();
     }
     g.setLineDash([]);
+    // cozy glowing underground pockets (crystals & root nodes)
+    for (let i = 0; i < 6; i++) {
+      const x = (0.06 + i * 0.11 + rnd() * 0.05) * W;
+      if (x > shore - 20) continue;
+      const y = ty(x) + 26 + rnd() * Math.max(10, H - ty(x) - 40);
+      const hue = i % 2 ? 175 : 285;
+      const pg = g.createRadialGradient(x, y, 0, x, y, 26);
+      pg.addColorStop(0, `hsla(${hue},90%,65%,${dayMode ? 0.25 : 0.4})`);
+      pg.addColorStop(1, `hsla(${hue},90%,60%,0)`);
+      g.fillStyle = pg;
+      g.fillRect(x - 26, y - 26, 52, 52);
+      g.fillStyle = `hsla(${hue},85%,${dayMode ? 70 : 62}%,0.9)`;
+      for (let k = 0; k < 3; k++) {
+        const cx = x + (k - 1) * 5;
+        const h = 6 + ((i + k) % 3) * 3;
+        g.beginPath();
+        g.moveTo(cx - 2.5, y + 3);
+        g.lineTo(cx, y + 3 - h);
+        g.lineTo(cx + 2.5, y + 3);
+        g.closePath();
+        g.fill();
+      }
+    }
     // roots & pebbles
     for (let i = 0; i < W / 14; i++) {
       const x = rnd() * W;
@@ -899,7 +922,7 @@ export class Renderer {
     const W = this.W;
     const H = this.H;
     const f = eco.dayFrac;
-    const horizon = H * 0.56;
+    const horizon = H * 0.66;
     if (day > 0.01) {
       const g = ctx.createLinearGradient(0, 0, 0, horizon);
       g.addColorStop(0, `rgba(84,150,230,${0.92 * day})`);
@@ -1405,7 +1428,7 @@ export class Renderer {
       ctx.arc(a.x, a.y + bob, a.r * (1.3 + (1 - a.eatFlash) * 0.8), 0, Math.PI * 2);
       ctx.stroke();
     }
-    if (sleeping) {
+    if (sleeping && (loco !== 'flier' || Math.hypot(a.vx, a.vy) < 6)) {
       ctx.save();
       ctx.font = '600 9px ui-sans-serif, system-ui';
       for (let k = 0; k < 3; k++) {

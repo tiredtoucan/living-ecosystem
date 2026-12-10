@@ -472,7 +472,8 @@ export default function Vivaria() {
           ) : (
             <Sunset size={14} className="text-pink-200" />
           )}
-          Day {clock.day} · {clock.phase}
+          <span className="hidden sm:inline">Day {clock.day} · </span>
+          {clock.phase}
         </button>
         <button
           type="button"
