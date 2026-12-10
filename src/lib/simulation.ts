@@ -7,7 +7,8 @@ import type { CreatureRecord, CreatureTraits } from './types';
 export type Zone = CreatureTraits['zone'];
 export type Diet = CreatureTraits['diet'];
 export type ResourceKind = 'cloud' | 'flora' | 'detritus';
-export type AgentState = 'wander' | 'forage' | 'hunt' | 'flee' | 'mate';
+export type AgentState = 'wander' | 'forage' | 'hunt' | 'flee' | 'mate' | 'sleep';
+export type Locomotion = 'walker' | 'flier' | 'swimmer' | 'amphibious';
 export type DeathCause = 'starved' | 'old age' | 'eaten';
 
 export interface Resource {
@@ -97,7 +98,7 @@ export const WORLD_EVENT_INFO: Record<WorldEventKind, { label: string; blurb: st
 
 export type EffectKind = 'ripple' | 'sparkle' | 'heart' | 'burst' | 'ghost' | 'label' | 'wisp' | 'bubbles' | 'spotlight';
 
-export type PlantKind = 'mushroom' | 'tree' | 'fern' | 'flower' | 'bush' | 'kelp' | 'coral';
+export type PlantKind = 'mushroom' | 'tree' | 'fern' | 'flower' | 'bush' | 'kelp' | 'coral' | 'reed' | 'lily' | 'grass';
 
 export interface Plant {
   id: number;
@@ -145,8 +146,17 @@ export function lifeStageOf(a: Agent): LifeStage {
   const f = a.age / a.lifespan;
   return f < 0.2 ? 'hatchling' : f > 0.75 ? 'elder' : 'adult';
 }
-export function groundLineY(x: number, H: number) {
-  return H * ZONE_BANDS.ground[0] - 6 + Math.sin(x * 0.012) * 8 + Math.sin(x * 0.041) * 3;
+export function locomotionOf(t: CreatureTraits): Locomotion {
+  const v = (t as CreatureTraits & { locomotion?: string }).locomotion;
+  if (v === 'walker' || v === 'flier' || v === 'swimmer' || v === 'amphibious') return v;
+  const hab = extras(t).habitat;
+  if (t.zone === 'water' || hab === 'lagoon') return t.bodyShape === 'serpent' ? 'amphibious' : 'swimmer';
+  if (t.zone === 'sky' || hab === 'cloud_shelf' || t.diet === 'cloud-eater') return 'flier';
+  if (t.bodyShape === 'moth' || t.appendage === 'wings') return 'flier';
+  if (t.zone === 'canopy' || hab === 'canopy') return t.bodyShape === 'crab' || t.bodyShape === 'beetle' ? 'walker' : 'flier';
+  if (t.bodyShape === 'serpent') return 'amphibious';
+  if (t.bodyShape === 'jelly' && t.appendage === 'fins') return 'swimmer';
+  return 'walker';
 }
 
 export interface Effect {
@@ -168,24 +178,50 @@ export interface Effect {
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 58;
-const POPULATION_FLOOR = 18;
+const CARRYING_CAPACITY = 76;
+const POPULATION_FLOOR = 22;
 const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
 export const ZONE_BANDS: Record<Zone, [number, number]> = {
   sky: [0.06, 0.3],
-  canopy: [0.3, 0.56],
-  ground: [0.58, 0.8],
-  water: [0.84, 0.96],
-  any: [0.08, 0.95],
+  canopy: [0.26, 0.5],
+  ground: [0.56, 0.72],
+  water: [0.77, 0.93],
+  any: [0.08, 0.9],
 };
+
+/** Water surface (fraction of height) for the cutaway lagoon. */
+export const WATER_FRAC = 0.73;
+
+const smooth = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Cross-section terrain height (fraction of H) at normalised x: ridge → meadow → lagoon basin. */
+export function terrainFrac(nx: number) {
+  const base = 0.565 + 0.022 * Math.sin(nx * 17 + 1) + 0.01 * Math.sin(nx * 43 + 2);
+  const meadow = smooth(0.28, 0.62, nx) * 0.085;
+  const basin = smooth(0.66, 0.8, nx) * 0.31;
+  return Math.min(0.94, base + meadow + basin);
+}
+
+let SHORE_NX = 0.7;
+for (let nx = 0.55; nx < 0.95; nx += 0.002) {
+  if (terrainFrac(nx) >= WATER_FRAC) {
+    SHORE_NX = nx;
+    break;
+  }
+}
+export const SHORE_FRAC = SHORE_NX;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
 const rand = (a = 0, b = 1) => a + Math.random() * (b - a);
+const grounded0 = (loco: string, x: number, shoreX: number) => loco === 'walker' || (loco === 'amphibious' && x < shoreX);
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 export function hashString(s: string): number {
@@ -273,7 +309,7 @@ export function normalizeTraits(t: Partial<CreatureTraits> | null | undefined): 
 }
 
 export function creatureRadius(size: number) {
-  return 6.5 + size * 1.45;
+  return 4.4 + size * 1.0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,22 +354,35 @@ export class Ecosystem {
     const add = (kind: PlantKind, nx: number, h: number, hue: number, depth = rnd() * 22) =>
       plants.push({ id: this.nextId++, kind, nx, depth, h, hue, bend: 0, bendV: 0, phase: rnd() * 10, bloom: 0 });
     const dens = clamp(W / 1440, 0.5, 1.6);
-    for (let i = 0; i < Math.round(6 * dens); i++) add('mushroom', 0.02 + rnd() * 0.3, 70 + rnd() * 120, rnd() < 0.5 ? 265 : 175);
-    for (let i = 0; i < Math.round(6 * dens); i++) add('tree', 0.55 + rnd() * 0.43, 150 + rnd() * 120, 150 + rnd() * 40);
-    add('tree', 0.36 + rnd() * 0.12, 160 + rnd() * 60, 160);
-    for (let i = 0; i < Math.round(26 * dens); i++) add('flower', 0.08 + rnd() * 0.84, 12 + rnd() * 22, [320, 50, 190, 280, 20][i % 5]);
-    for (let i = 0; i < Math.round(12 * dens); i++) add('fern', rnd(), 20 + rnd() * 26, 120 + rnd() * 40);
-    for (let i = 0; i < Math.round(8 * dens); i++) add('bush', 0.2 + rnd() * 0.75, 16 + rnd() * 14, 130 + rnd() * 30);
-    for (let i = 0; i < Math.round(22 * dens); i++) add('kelp', rnd(), 30 + rnd() * 60, 150 + rnd() * 30, 0);
-    for (let i = 0; i < Math.round(9 * dens); i++) add('coral', rnd(), 14 + rnd() * 18, [330, 15, 285][i % 3], 0);
+    const shore = SHORE_FRAC;
+    const land = (a: number, b: number) => a + rnd() * (Math.min(b, shore - 0.02) - a);
+    const lagoon = () => shore + 0.03 + rnd() * (0.99 - shore - 0.03);
+    // Fungi ridge (left): dense giant + small glowing mushrooms
+    for (let i = 0; i < Math.round(9 * dens); i++) add('mushroom', land(0.01, 0.31), i % 3 === 0 ? 110 + rnd() * 90 : 30 + rnd() * 50, rnd() < 0.5 ? 265 : 175);
+    // Canopy forest (center) + a couple on the ridge
+    for (let i = 0; i < Math.round(7 * dens); i++) add('tree', land(0.3, 0.66), 170 + rnd() * 110, 140 + rnd() * 50);
+    for (let i = 0; i < Math.round(2 * dens); i++) add('tree', land(0.05, 0.28), 140 + rnd() * 60, 150);
+    // Undergrowth everywhere on land
+    for (let i = 0; i < Math.round(30 * dens); i++) add('flower', land(0.02, 0.7), 10 + rnd() * 20, [320, 50, 190, 280, 20][i % 5]);
+    for (let i = 0; i < Math.round(18 * dens); i++) add('fern', land(0, 0.7), 18 + rnd() * 28, 115 + rnd() * 45);
+    for (let i = 0; i < Math.round(10 * dens); i++) add('bush', land(0.15, 0.7), 14 + rnd() * 14, 125 + rnd() * 35);
+    for (let i = 0; i < Math.round(40 * dens); i++) add('grass', land(0, 0.72), 8 + rnd() * 14, 100 + rnd() * 50);
+    // Shoreline reeds & cattails
+    for (let i = 0; i < Math.round(9 * dens); i++) add('reed', shore - 0.05 + rnd() * 0.07, 34 + rnd() * 34, 90 + rnd() * 30, 0);
+    // Lagoon: lily pads, kelp, coral
+    for (let i = 0; i < Math.round(7 * dens); i++) add('lily', lagoon(), 6 + rnd() * 5, [320, 50, 0][i % 3], 0);
+    for (let i = 0; i < Math.round(16 * dens); i++) add('kelp', lagoon(), 40 + rnd() * 90, 150 + rnd() * 30, 0);
+    for (let i = 0; i < Math.round(9 * dens); i++) add('coral', lagoon(), 14 + rnd() * 20, [330, 15, 285][i % 3], 0);
     plants.sort((a, b) => a.depth - b.depth);
     this.plants = plants;
   }
 
   plantBase(p: Plant): [number, number] {
     const x = p.nx * this.W;
-    if (p.kind === 'kelp' || p.kind === 'coral') return [x, this.H + 2];
-    return [x, groundLineY(x, this.H) + 4 + p.depth];
+    if (p.kind === 'lily') return [x, this.waterY];
+    if (p.kind === 'kelp' || p.kind === 'coral') return [x, this.terrainY(x) + 3];
+    if (p.kind === 'reed') return [x, Math.max(this.terrainY(x), this.waterY - 4) + 2];
+    return [x, this.terrainY(x) + 3 + p.depth * 0.35];
   }
 
   plantTip(p: Plant): [number, number] {
@@ -442,6 +491,96 @@ export class Ecosystem {
     return clamp(Math.min(this.W, this.H) / 820, 0.6, 1.35);
   }
 
+  terrainY(x: number) {
+    return terrainFrac(clamp(x / this.W, 0, 1)) * this.H;
+  }
+
+  get waterY() {
+    return WATER_FRAC * this.H;
+  }
+
+  get shoreX() {
+    return SHORE_FRAC * this.W;
+  }
+
+  inWater(x: number, y: number) {
+    return x > this.shoreX - 2 && y > this.waterY;
+  }
+
+  /** Which medium a point is in: used for reach checks. */
+  medium(x: number, y: number): 'water' | 'ground' | 'air' {
+    if (this.inWater(x, y)) return 'water';
+    if (y > this.terrainY(x) - 30) return 'ground';
+    return 'air';
+  }
+
+  canReach(loco: Locomotion, x: number, y: number) {
+    const m = this.medium(x, y);
+    if (loco === 'walker') return m === 'ground' && x < this.shoreX + 4;
+    if (loco === 'swimmer') return m === 'water';
+    if (loco === 'flier') return m !== 'water';
+    return m !== 'air';
+  }
+
+  /** Keep a creature physically inside its habitat (no floating walkers, no flying fish). */
+  constrain(a: Agent) {
+    const loco = locomotionOf(a.traits);
+    const W = this.W;
+    const r = a.r;
+    a.x = clamp(a.x, 6, W - 6);
+    if (loco === 'walker' || (loco === 'amphibious' && a.x < this.shoreX)) {
+      if (loco === 'walker' && a.x > this.shoreX - 6) {
+        a.x = this.shoreX - 6;
+        if (a.vx > 0) a.vx = -Math.abs(a.vx) * 0.5;
+        a.wanderAngle = Math.PI - a.wanderAngle;
+      }
+      a.y = this.terrainY(a.x) - r * 0.75;
+      a.vy = 0;
+    } else if (loco === 'swimmer' || loco === 'amphibious') {
+      const minX = this.shoreX + (loco === 'swimmer' ? 14 : 0);
+      if (a.x < minX) {
+        a.x = minX;
+        if (a.vx < 0) a.vx = Math.abs(a.vx) * 0.5;
+        a.wanderAngle = -a.wanderAngle + Math.PI;
+      }
+      const top = this.waterY + (loco === 'swimmer' ? r + 4 : -r * 0.4);
+      const bottom = Math.max(top, this.terrainY(a.x) - r - 2);
+      if (a.y < top) {
+        a.y = top;
+        if (a.vy < 0) a.vy *= -0.4;
+      }
+      if (a.y > bottom) {
+        a.y = bottom;
+        if (a.vy > 0) a.vy *= -0.4;
+      }
+    } else {
+      const ceiling = this.H * 0.04 + r;
+      const floor = Math.min(this.terrainY(a.x), this.waterY) - r - 4;
+      if (a.y < ceiling) a.y = ceiling;
+      if (a.y > floor) {
+        a.y = floor;
+        if (a.vy > 0) a.vy *= -0.3;
+      }
+    }
+  }
+
+  /** Rest spots: perches on tree crowns & mushroom caps. */
+  perchNear(x: number, y: number): [number, number] | null {
+    let best: [number, number] | null = null;
+    let bd = Infinity;
+    for (const p of this.plants) {
+      if (p.kind !== 'tree' && p.kind !== 'mushroom') continue;
+      const [tx, ty] = this.plantTip(p);
+      const py = p.kind === 'tree' ? ty - p.h * this.scale * 0.18 : ty - 6;
+      const d = Math.hypot(tx - x, py - y);
+      if (d < bd) {
+        bd = d;
+        best = [tx + ((p.id * 37) % 21) - 10, py];
+      }
+    }
+    return best;
+  }
+
   band(zone: Zone): [number, number] {
     const b = ZONE_BANDS[zone] ?? ZONE_BANDS.any;
     return [b[0] * this.H, b[1] * this.H];
@@ -494,7 +633,7 @@ export class Ecosystem {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
     const living = alive.slice(0, 24);
-    const founders = clamp(Math.round(44 / Math.max(1, living.length)), 3, 6);
+    const founders = clamp(Math.round(58 / Math.max(1, living.length)), 3, 7);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
@@ -551,6 +690,9 @@ export class Ecosystem {
     let cy = ny == null ? rand(bt, bb) : ny <= 1 ? ny * this.H : ny;
     cx = clamp(cx, 40, this.W - 40);
     cy = clamp(cy, bt - 40, bb + 40);
+    const loco0 = locomotionOf(t);
+    if (loco0 === 'swimmer') cx = Math.max(cx, this.shoreX + 40 + Math.random() * (this.W - this.shoreX - 80));
+    if (loco0 === 'walker' && cx > this.shoreX - 30) cx = rand(this.W * 0.05, this.shoreX - 40);
 
     const count = opts.founders ?? 3;
     const made: Agent[] = [];
@@ -613,6 +755,7 @@ export class Ecosystem {
       hue: 0,
       dead: false,
     };
+    this.constrain(a);
     this.agents.push(a);
     sp.alive++;
     sp.peak = Math.max(sp.peak, sp.alive);
@@ -661,12 +804,12 @@ export class Ecosystem {
       r.hue = rand(250, 300);
     } else if (kind === 'flora') {
       const roll = Math.random();
-      const zone: Zone = roll < 0.4 ? 'canopy' : roll < 0.78 ? 'ground' : 'water';
+      const zone: Zone = roll < 0.3 ? 'canopy' : roll < 0.75 ? 'ground' : 'water';
       const [t, b] = this.band(zone);
       r.x = x ?? rand(12, this.W - 12);
       r.y = y ?? rand(t, b);
       if (x == null && this.plants.length && Math.random() < 0.75) {
-        const kinds: PlantKind[] = zone === 'canopy' ? ['tree', 'mushroom'] : zone === 'ground' ? ['bush', 'fern', 'flower', 'mushroom'] : ['kelp', 'coral'];
+        const kinds: PlantKind[] = zone === 'canopy' ? ['tree', 'mushroom'] : zone === 'ground' ? ['bush', 'fern', 'flower', 'grass', 'mushroom'] : ['kelp', 'coral'];
         const pool = this.plants.filter((p) => kinds.includes(p.kind));
         if (pool.length) {
           const p = pool[Math.floor(Math.random() * pool.length)];
@@ -675,6 +818,16 @@ export class Ecosystem {
           r.x = clamp(tx + rand(-spread, spread), 8, this.W - 8);
           r.y = clamp(ty + rand(-spread * 0.6, spread * 0.6), t - 30, b + 10);
         }
+      }
+      // land spores sit on the terrain surface; algae stay in the lagoon
+      if (zone === 'ground' && x == null) {
+        r.x = Math.min(r.x, this.shoreX - 8);
+        r.y = Math.min(r.y, this.terrainY(r.x) - rand(3, 14));
+        if (r.y < this.terrainY(r.x) - 40) r.y = this.terrainY(r.x) - rand(3, 14);
+      }
+      if (zone === 'water' && x == null) {
+        r.x = rand(this.shoreX + 16, this.W - 10);
+        r.y = rand(this.waterY + 10, Math.max(this.waterY + 12, this.terrainY(r.x) - 6));
       }
       r.r = rand(2, 4);
       r.value = 21;
@@ -724,6 +877,7 @@ export class Ecosystem {
     // refuge: the last few of a species hide well, so predation alone rarely wipes a species out
     const psp = this.species.get(p.speciesId);
     if (psp && psp.alive <= 1) return false;
+    if (!this.canReach(locomotionOf(h.traits), p.x, p.y)) return false;
     const ht = h.traits;
     if (ht.diet === 'carnivore') return p.traits.size <= ht.size + (ht.aggression >= 8 ? 3 : 1.5);
     if (ht.diet === 'omnivore') return h.energy < 45 && p.traits.size <= ht.size - 1.5 && ht.aggression >= 4;
@@ -777,22 +931,25 @@ export class Ecosystem {
       const vision = (60 + t.vision * 20) * s;
       const stage = lifeStageOf(a);
       const maxSpeed = (20 + t.speed * 8) * s * wm.speed * this.activity(t) * (stage === 'elder' ? 0.78 : 1);
-      const [bt, bb] = this.band(t.zone);
+      const loco = locomotionOf(t);
+      let [bt, bb] = this.band(t.zone);
+      if (loco === 'swimmer') [bt, bb] = [this.waterY + 12, this.H * 0.92];
+      if (loco === 'flier' && t.zone !== 'sky' && t.zone !== 'canopy') [bt, bb] = [this.H * 0.1, this.H * 0.45];
 
       let dx = 0;
       let dy = 0;
       let speedMul = 0.45;
       a.state = 'wander';
+      const d0 = this.daylight();
+      const period = activePeriodOf(t);
+      const offCycle = period === 'diurnal' ? d0 < 0.22 : period === 'nocturnal' ? d0 > 0.62 : d0 > 0.9;
 
       // --- wander
       a.wanderAngle += rand(-1, 1) * 2.2 * dt;
       dx += Math.cos(a.wanderAngle) * 0.6;
       dy += Math.sin(a.wanderAngle) * 0.35;
 
-      // --- zone preference
-      if (a.y < bt) dy += Math.min(1.6, (bt - a.y) / 40);
-      else if (a.y > bb) dy -= Math.min(1.6, (a.y - bb) / 40);
-      else dy += (((bt + bb) / 2 - a.y) / Math.max(20, (bb - bt) / 2)) * 0.12;
+      if (a.y >= bt && a.y <= bb) dy += (((bt + bb) / 2 - a.y) / Math.max(20, (bb - bt) / 2)) * 0.12;
 
       // --- walls
       const m = 40;
@@ -882,8 +1039,34 @@ export class Ecosystem {
       let lookTY = a.y + a.vy;
 
       const hungry = a.energy < (t.diet === 'carnivore' ? 58 : 85);
+      const sleepy = offCycle && a.energy > 28 && !threat;
 
-      if (threat) {
+      if (sleepy) {
+        a.state = 'sleep';
+        speedMul = 0.12;
+        dx *= 0.2;
+        dy *= 0.2;
+        if (loco === 'flier') {
+          const perch = this.perchNear(a.x, a.y);
+          if (perch) {
+            const pd = Math.hypot(perch[0] - a.x, perch[1] - a.y);
+            if (pd > 5) {
+              dx += ((perch[0] - a.x) / pd) * 2;
+              dy += ((perch[1] - a.y) / pd) * 2;
+              speedMul = 0.55;
+            } else {
+              a.x = perch[0];
+              a.y = perch[1];
+              a.vx *= 0.5;
+              a.vy *= 0.5;
+              speedMul = 0;
+            }
+          }
+        } else if (loco === 'swimmer') {
+          dy += 0.6;
+        }
+        a.blink = 1;
+      } else if (threat) {
         a.state = 'flee';
         const fx = a.x - threat.x;
         const fy = a.y - threat.y;
@@ -909,7 +1092,7 @@ export class Ecosystem {
         speedMul = 1.28;
         lookTX = prey.x;
         lookTY = prey.y;
-        if (preyD < a.r + prey.r * 0.8) {
+        if (preyD < a.r + prey.r * 0.8 + (loco === 'walker' ? 6 : 0)) {
           this.eat(a, prey);
           a.huntTimer = 0;
         } else if (a.huntTimer > 5) {
@@ -925,6 +1108,8 @@ export class Ecosystem {
           for (const r of this.resources) {
             const v = this.foodValue(t.diet, r.kind);
             if (v <= 0) continue;
+            if (r.kind !== 'cloud' && !this.canReach(loco, r.x, r.y)) continue;
+            if (r.kind === 'cloud' && loco !== 'flier') continue;
             const d = Math.hypot(r.x - a.x, r.y - a.y);
             const reach = r.kind === 'cloud' ? vision * 1.8 : vision;
             if (d > reach) continue;
@@ -954,7 +1139,7 @@ export class Ecosystem {
                 if (best.r < 6) best.life = 0;
                 this.fx({ kind: 'wisp', x: best.x, y: best.y, x2: a.x, y2: a.y, life: 0.9, color: '#efe6ff', size: 6 });
               }
-            } else if (d < a.r + best.r + 2) {
+            } else if (d < a.r + best.r + 2 || (grounded0(loco, a.x, this.shoreX) && Math.abs(best.x - a.x) < a.r + 3 && Math.abs(best.y - a.y) < a.r + 18)) {
               const v = this.foodValue(t.diet, best.kind);
               a.energy = Math.min(100, a.energy + best.value * v);
               a.meals++;
@@ -971,7 +1156,16 @@ export class Ecosystem {
         if (readyToBreed && !mate && a.breedCooldown < -8) this.breed(a, null);
       }
 
-      // --- steering
+      // --- steering (walkers move along the ground only)
+      const grounded = loco === 'walker' || (loco === 'amphibious' && a.x < this.shoreX);
+      if (grounded) {
+        dy = 0;
+        if (Math.abs(dx) < 0.15) dx = Math.cos(a.wanderAngle) >= 0 ? 0.4 : -0.4;
+      } else {
+        // zone preference for fliers / swimmers
+        if (a.y < bt) dy += Math.min(1.6, (bt - a.y) / 40);
+        else if (a.y > bb) dy -= Math.min(1.6, (a.y - bb) / 40);
+      }
       const dl = Math.hypot(dx, dy) || 1;
       const desiredSpeed = Math.min(maxSpeed * speedMul, maxSpeed * 1.3);
       const tvx = (dx / dl) * desiredSpeed;
@@ -981,6 +1175,7 @@ export class Ecosystem {
       a.vy += (tvy - a.vy) * turn;
       a.x = clamp(a.x + a.vx * dt, 4, W - 4);
       a.y = clamp(a.y + a.vy * dt, 4, H - 4);
+      if (a.state !== 'sleep' || speedMul > 0) this.constrain(a);
       if (Math.abs(a.vx) > 4) a.facing = a.vx > 0 ? 1 : -1;
 
       const lx = lookTX - a.x;
@@ -990,7 +1185,7 @@ export class Ecosystem {
       a.lookY += (ly / ll - a.lookY) * Math.min(1, dt * 6);
 
       // --- metabolism
-      const effort = a.state === 'hunt' || a.state === 'flee' ? 1.45 : 1;
+      const effort = a.state === 'hunt' || a.state === 'flee' ? 1.45 : a.state === 'sleep' ? 0.4 : 1;
       a.energy -= (0.85 + t.size * 0.12 + t.speed * 0.09) * effort * wm.drain * dt;
 
       if (a.energy <= 0) this.kill(a, 'starved');
@@ -1058,7 +1253,7 @@ export class Ecosystem {
     const underdog = sp.alive < 5;
     if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 7 : 14;
+    const speciesCap = t.diet === 'carnivore' ? 9 : 17;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;
@@ -1121,6 +1316,13 @@ export class Ecosystem {
     if (cause === 'old age') {
       for (let k = 0; k < 4; k++) this.spawnResource('flora', a.x + rand(-30, 30), clamp(a.y + rand(-20, 20), this.H * 0.3, this.H * 0.97));
       this.plantsNear(a.x, a.y, 150, (p, d) => (p.bloom = Math.min(1, p.bloom + 0.8 * (1 - d / 150))));
+      if (a.x < this.shoreX - 10) {
+        this.plants.push({ id: this.nextId++, kind: 'flower', nx: a.x / this.W, depth: 4, h: 16, hue: 50, bend: 0, bendV: 1.5, phase: 0, bloom: 1 });
+        if (this.plants.length > 260) {
+          const idx = this.plants.findIndex((p) => p.kind === 'flower' && p.bloom === 0);
+          if (idx >= 0) this.plants.splice(idx, 1);
+        }
+      }
       this.fx({ kind: 'sparkle', x: a.x, y: a.y, life: 1.4, color: '#ffe8a3', color2: '#c6ff7a', size: 40 });
     }
     if (!sp) return;
@@ -1143,7 +1345,6 @@ export class Ecosystem {
 
   private updateResources(dt: number) {
     const W = this.W;
-    const [, groundTop] = [0, this.band('ground')[0]];
     let clouds = 0;
     let flora = 0;
     for (const r of this.resources) {
@@ -1156,7 +1357,7 @@ export class Ecosystem {
         if (r.x > W + 40) r.x = -40;
       } else if (r.kind === 'detritus') {
         r.x += r.vx * dt;
-        if (r.y < groundTop + 20) r.y += r.vy * dt;
+        if (r.y < this.terrainY(r.x) - 3) r.y += r.vy * dt * (this.inWater(r.x, r.y) ? 0.4 : 1);
         r.vx *= 1 - dt * 0.5;
       } else {
         flora++;
