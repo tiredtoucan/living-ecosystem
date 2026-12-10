@@ -447,6 +447,8 @@ Return ONLY valid JSON with this exact shape:
 }
 Match the user's prompt faithfully! For example, "a shy neon crab that eats clouds" should have bodyShape "crab", zone "sky", diet "cloud-eater", bright neon hex colors, low aggression (1-2), and brisk speed.`;
 
+let gatewayAuthDisabled = false;
+
 async function synthesizeWithAI(
   prompt: string,
   fallback: { name: string; traits: CreatureTraits }
@@ -521,14 +523,17 @@ async function synthesizeWithAI(
     }
   }
 
-  // 3. Vercel AI Gateway Key
-  if (process.env.AI_GATEWAY_API_KEY) {
+  // 3. Vercel AI Gateway (explicit key or automatic Vercel OIDC token)
+  const gatewayToken =
+    process.env.AI_GATEWAY_API_KEY ??
+    (gatewayAuthDisabled ? undefined : process.env.VERCEL_OIDC_TOKEN);
+  if (gatewayToken) {
     try {
       const res = await fetch('https://ai-gateway.vercel.sh/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.AI_GATEWAY_API_KEY}`,
+          Authorization: `Bearer ${gatewayToken}`,
         },
         body: JSON.stringify({
           model: process.env.AI_GATEWAY_MODEL ?? 'openai/gpt-4o-mini',
@@ -548,6 +553,11 @@ async function synthesizeWithAI(
           const parsed = JSON.parse(content) as Record<string, unknown>;
           return sanitizeAIResult(parsed, fallback);
         }
+      } else if (
+        (res.status === 402 || res.status === 403) &&
+        !process.env.AI_GATEWAY_API_KEY
+      ) {
+        gatewayAuthDisabled = true;
       }
     } catch (err) {
       console.warn('[synthesize] Vercel AI Gateway error, falling back:', err);
