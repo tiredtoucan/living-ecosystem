@@ -386,7 +386,7 @@ export function drawCreature(ctx: CanvasRenderingContext2D, t: CreatureTraits, o
   if (img) {
     ctx.scale(o.facing, 1);
     const br = 1 + 0.055 * Math.sin(phase * 3.2);
-    const sz = r * 2.9;
+    const sz = r * 3.6;
     if (o.hue) ctx.filter = `hue-rotate(${Math.round(o.hue)}deg)`;
     ctx.drawImage(img, (-sz / 2) * br, (-sz / 2) / br, sz * br, sz / br);
     ctx.filter = 'none';
@@ -921,7 +921,7 @@ export class Renderer {
 
     // eat / love flashes
     if (a.eatFlash > 0) {
-      ctx.strokeStyle = rgba(t.accentColor, a.eatFlash * 0.8);
+      ctx.strokeStyle = rgba(t.accentColor, a.eatFlash * 0.4);
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(a.x, a.y + bob, a.r * (1.3 + (1 - a.eatFlash) * 0.8), 0, Math.PI * 2);
