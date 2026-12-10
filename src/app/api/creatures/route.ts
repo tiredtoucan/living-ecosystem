@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { connection, NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '@/lib/supabase';
 import type {
   CreaturePatchRequest,
@@ -6,8 +6,6 @@ import type {
   EcosystemEvent,
   EcosystemEventType,
 } from '@/lib/types';
-
-export const dynamic = 'force-dynamic';
 
 const VALID_EVENT_TYPES: EcosystemEventType[] = [
   'spawn',
@@ -17,6 +15,7 @@ const VALID_EVENT_TYPES: EcosystemEventType[] = [
 ];
 
 export async function GET() {
+  await connection();
   try {
     const supabase = getSupabaseServerClient();
 

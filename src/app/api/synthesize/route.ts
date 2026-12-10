@@ -12,8 +12,6 @@ import type {
   SynthesizeRequest,
 } from '@/lib/types';
 
-export const dynamic = 'force-dynamic';
-
 const VALID_DIETS: CreatureDiet[] = [
   'herbivore',
   'carnivore',
