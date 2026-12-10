@@ -178,8 +178,8 @@ export interface Effect {
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 60;
-const POPULATION_FLOOR = 20;
+const CARRYING_CAPACITY = 88;
+const POPULATION_FLOOR = 26;
 const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
@@ -201,14 +201,17 @@ const smooth = (a: number, b: number, x: number) => {
 
 /** Cross-section terrain height (fraction of H) at normalised x: ridge → meadow → lagoon basin. */
 export function terrainFrac(nx: number) {
-  const base = 0.68 + 0.018 * Math.sin(nx * 17 + 1) + 0.008 * Math.sin(nx * 43 + 2);
-  const meadow = smooth(0.28, 0.62, nx) * 0.06;
-  const basin = smooth(0.66, 0.8, nx) * 0.24;
-  return Math.min(0.955, base + meadow + basin);
+  // ridge (0-.22) → forest (.22-.46) → meadow (.46-.65) → marsh (.65-.74) → deep lagoon (.74-1)
+  const base = 0.665 + 0.02 * Math.sin(nx * 41 + 1) + 0.009 * Math.sin(nx * 97 + 2);
+  const forest = smooth(0.18, 0.3, nx) * 0.035;
+  const meadow = smooth(0.44, 0.56, nx) * 0.03;
+  const marsh = smooth(0.64, 0.72, nx) * 0.035;
+  const basin = smooth(0.72, 0.8, nx) * 0.2;
+  return Math.min(0.955, base + forest + meadow + marsh + basin);
 }
 
 let SHORE_NX = 0.7;
-for (let nx = 0.55; nx < 0.95; nx += 0.002) {
+for (let nx = 0.6; nx < 0.95; nx += 0.001) {
   if (terrainFrac(nx) >= WATER_FRAC) {
     SHORE_NX = nx;
     break;
@@ -353,22 +356,25 @@ export class Ecosystem {
     const plants: Plant[] = [];
     const add = (kind: PlantKind, nx: number, h: number, hue: number, depth = rnd() * 22) =>
       plants.push({ id: this.nextId++, kind, nx, depth, h, hue, bend: 0, bendV: 0, phase: rnd() * 10, bloom: 0 });
-    const dens = clamp(W / 1440, 0.5, 1.6);
+    const dens = clamp(W / 1440, 0.5, 4.2);
     const shore = SHORE_FRAC;
     const land = (a: number, b: number) => a + rnd() * (Math.min(b, shore - 0.02) - a);
     const lagoon = () => shore + 0.03 + rnd() * (0.99 - shore - 0.03);
-    // Fungi ridge (left): dense giant + small glowing mushrooms
-    for (let i = 0; i < Math.round(9 * dens); i++) add('mushroom', land(0.01, 0.31), i % 3 === 0 ? 110 + rnd() * 90 : 30 + rnd() * 50, rnd() < 0.5 ? 265 : 175);
-    // Canopy forest (center) + a couple on the ridge
-    for (let i = 0; i < Math.round(7 * dens); i++) add('tree', land(0.3, 0.66), 170 + rnd() * 110, 140 + rnd() * 50);
-    for (let i = 0; i < Math.round(2 * dens); i++) add('tree', land(0.05, 0.28), 140 + rnd() * 60, 150);
-    // Undergrowth everywhere on land
-    for (let i = 0; i < Math.round(30 * dens); i++) add('flower', land(0.02, 0.7), 10 + rnd() * 20, [320, 50, 190, 280, 20][i % 5]);
-    for (let i = 0; i < Math.round(18 * dens); i++) add('fern', land(0, 0.7), 18 + rnd() * 28, 115 + rnd() * 45);
-    for (let i = 0; i < Math.round(10 * dens); i++) add('bush', land(0.15, 0.7), 14 + rnd() * 14, 125 + rnd() * 35);
-    for (let i = 0; i < Math.round(40 * dens); i++) add('grass', land(0, 0.72), 8 + rnd() * 14, 100 + rnd() * 50);
-    // Shoreline reeds & cattails
-    for (let i = 0; i < Math.round(9 * dens); i++) add('reed', shore - 0.05 + rnd() * 0.07, 34 + rnd() * 34, 90 + rnd() * 30, 0);
+    // Fungi ridge & misty hollow
+    for (let i = 0; i < Math.round(8 * dens); i++) add('mushroom', land(0.005, 0.23), i % 3 === 0 ? 110 + rnd() * 90 : 30 + rnd() * 50, rnd() < 0.5 ? 265 : 175);
+    for (let i = 0; i < Math.round(1 * dens); i++) add('tree', land(0.02, 0.2), 130 + rnd() * 50, 165);
+    // Ancient canopy forest & vine grove
+    for (let i = 0; i < Math.round(5 * dens); i++) add('tree', land(0.22, 0.46), 190 + rnd() * 120, 140 + rnd() * 50);
+    for (let i = 0; i < Math.round(2 * dens); i++) add('mushroom', land(0.22, 0.46), 30 + rnd() * 40, 175);
+    // Sunlit wildflower meadow & berry glade
+    for (let i = 0; i < Math.round(1 * dens); i++) add('tree', land(0.48, 0.63), 150 + rnd() * 60, 120);
+    for (let i = 0; i < Math.round(20 * dens); i++) add('flower', land(0.44, 0.7), 10 + rnd() * 22, [320, 50, 190, 280, 20][i % 5]);
+    for (let i = 0; i < Math.round(8 * dens); i++) add('flower', land(0.0, 0.44), 10 + rnd() * 16, [320, 50, 190, 280, 20][i % 5]);
+    for (let i = 0; i < Math.round(6 * dens); i++) add('bush', land(0.44, 0.66), 14 + rnd() * 14, 125 + rnd() * 35);
+    for (let i = 0; i < Math.round(10 * dens); i++) add('fern', land(0, 0.5), 18 + rnd() * 28, 115 + rnd() * 45);
+    for (let i = 0; i < Math.round(30 * dens); i++) add('grass', land(0, 0.74), 8 + rnd() * 14, 100 + rnd() * 50);
+    // Shoreline reed marsh
+    for (let i = 0; i < Math.round(8 * dens); i++) add('reed', 0.65 + rnd() * (shore - 0.65 + 0.01), 34 + rnd() * 34, 90 + rnd() * 30, 0);
     // Lagoon: lily pads, kelp, coral
     for (let i = 0; i < Math.round(7 * dens); i++) add('lily', lagoon(), 6 + rnd() * 5, [320, 50, 0][i % 3], 0);
     for (let i = 0; i < Math.round(16 * dens); i++) add('kelp', lagoon(), 40 + rnd() * 90, 150 + rnd() * 30, 0);
@@ -633,7 +639,7 @@ export class Ecosystem {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
     const living = alive.slice(0, 24);
-    const founders = clamp(Math.round(48 / Math.max(1, living.length)), 3, 6);
+    const founders = clamp(Math.round(66 / Math.max(1, living.length)), 4, 8);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
@@ -1227,12 +1233,12 @@ export class Ecosystem {
     };
   }
 
-  triggerWorldEvent(kind: WorldEventKind, duration = 15) {
+  triggerWorldEvent(kind: WorldEventKind, duration = 15, cx = this.W / 2) {
     this.world = { kind, t: 0, duration };
     const info = WORLD_EVENT_INFO[kind];
     const color = kind === 'cloud-bloom' ? '#ffb3e6' : kind === 'solar-flare' ? '#ffb347' : '#a8d8ff';
-    this.fx({ kind: 'ripple', x: this.W / 2, y: this.H * 0.45, life: 2.2, color, size: Math.max(this.W, this.H) * 0.6 });
-    this.fx({ kind: 'label', x: this.W / 2, y: this.H * 0.4, life: 4.5, color, size: 1.25, text: info.label });
+    this.fx({ kind: 'ripple', x: cx, y: this.H * 0.45, life: 2.2, color, size: this.H * 0.9 });
+    this.fx({ kind: 'label', x: cx, y: this.H * 0.4, life: 4.5, color, size: 1.25, text: info.label });
     if (kind === 'cloud-bloom') {
       for (let i = 0; i < 12; i++) this.spawnResource('cloud');
       for (let i = 0; i < 40; i++) this.spawnResource('flora');
@@ -1254,7 +1260,7 @@ export class Ecosystem {
     const underdog = sp.alive < 5;
     if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 7 : 14;
+    const speciesCap = t.diet === 'carnivore' ? 10 : 20;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;

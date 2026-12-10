@@ -6,7 +6,7 @@ import type { CreatureRecord, CreaturesListResponse, EcosystemEvent, SynthesizeR
 import { Ecosystem, SimEvent, Species, WORLD_EVENT_INFO } from '@/lib/simulation';
 import type { WorldEventKind } from '@/lib/simulation';
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { Renderer } from '@/lib/renderer';
+import { Renderer, renderMinimap } from '@/lib/renderer';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import SpawnBar from './SpawnBar';
 import Chronicle from './Chronicle';
@@ -17,6 +17,7 @@ import WorldEvents from './WorldEvents';
 
 const BREED_REPORT_MS = 25_000;
 const HUNT_REPORT_MS = 15_000;
+const WORLD_SCALE = 2.6;
 
 function isRemote(id: string) {
   return !id.startsWith('local-');
@@ -40,6 +41,7 @@ export default function Vivaria() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const ecoRef = useRef<Ecosystem | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
+  const minimapRef = useRef<HTMLCanvasElement>(null);
   const zoomRef = useRef(1);
   const [zoom, setZoom] = useState(1);
   const selectedRef = useRef<number | null>(null);
@@ -49,7 +51,15 @@ export default function Vivaria() {
   const [world, setWorld] = useState<{ kind: WorldEventKind; progress: number } | null>(null);
   const [clock, setClock] = useState<{ day: number; phase: string }>({ day: 1, phase: 'Day' });
   const [hero, setHero] = useState(true);
-  const dragRef = useRef<{ down: boolean; moved: boolean; last: number }>({ down: false, moved: false, last: 0 });
+  const dragRef = useRef<{ down: boolean; moved: boolean; last: number; x0: number; lx: number; lt: number; v: number }>({
+    down: false,
+    moved: false,
+    last: 0,
+    x0: 0,
+    lx: 0,
+    lt: 0,
+    v: 0,
+  });
 
   const [stats, setStats] = useState({ species: 0, alive: 0 });
   const [online, setOnline] = useState(1);
@@ -83,9 +93,9 @@ export default function Vivaria() {
     if (!canvas) return;
     const W = window.innerWidth;
     const H = window.innerHeight;
-    const eco = new Ecosystem(W, H);
+    const eco = new Ecosystem(W * WORLD_SCALE, H);
     const renderer = new Renderer(canvas);
-    renderer.resize(W, H, window.devicePixelRatio);
+    renderer.resize(W, H, window.devicePixelRatio, eco.W);
     ecoRef.current = eco;
     rendererRef.current = renderer;
 
@@ -140,11 +150,14 @@ export default function Vivaria() {
     let raf = 0;
     let last = performance.now();
     let statAcc = 0;
+    let frame = 0;
     const loop = (ts: number) => {
       const dt = Math.min(0.05, (ts - last) / 1000);
       last = ts;
       eco.step(dt);
       renderer.render(eco, { selectedId: selectedRef.current, hoverId: hoverRef.current, zoom: zoomRef.current });
+      frame++;
+      if (frame % 3 === 0 && minimapRef.current) renderMinimap(minimapRef.current, eco, renderer);
       statAcc += dt;
       if (statAcc > 0.5) {
         statAcc = 0;
@@ -165,10 +178,17 @@ export default function Vivaria() {
     const onResize = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      eco.resize(w, h);
-      renderer.resize(w, h, window.devicePixelRatio);
+      eco.resize(w * WORLD_SCALE, h);
+      renderer.resize(w, h, window.devicePixelRatio, w * WORLD_SCALE);
     };
     window.addEventListener('resize', onResize);
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') renderer.panV = Math.max(-40, renderer.panV - 9);
+      if (e.key === 'ArrowRight') renderer.panV = Math.min(40, renderer.panV + 9);
+    };
+    window.addEventListener('keydown', onKey);
 
     // initial data (placeholder starters if the network is slow, so the tank is never empty)
     let cancelled = false;
@@ -205,6 +225,7 @@ export default function Vivaria() {
       clearTimeout(placeholderTimer);
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKey);
       ecoRef.current = null;
     };
   }, []);
@@ -248,7 +269,7 @@ export default function Vivaria() {
       .on('broadcast', { event: 'world' }, ({ payload }) => {
         const kind = (payload as { kind?: string })?.kind as WorldEventKind | undefined;
         const eco = ecoRef.current;
-        if (eco && kind && kind in WORLD_EVENT_INFO && !eco.world) eco.triggerWorldEvent(kind);
+        if (eco && kind && kind in WORLD_EVENT_INFO && !eco.world) eco.triggerWorldEvent(kind, 15, rendererRef.current?.cam.cx);
       })
       .subscribe();
     worldChannelRef.current = worldCh;
@@ -284,13 +305,22 @@ export default function Vivaria() {
 
   /* ---------------- interactions ---------------- */
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    dragRef.current = { down: true, moved: false, last: performance.now() };
+    const now = performance.now();
+    dragRef.current = { down: true, moved: false, last: now, x0: e.clientX, lx: e.clientX, lt: now, v: 0 };
+    rendererRef.current && (rendererRef.current.panV = 0);
     setHero(false);
-    void e;
   };
 
   const onPointerUp = () => {
-    dragRef.current.down = false;
+    const d = dragRef.current;
+    if (d.down && d.moved && rendererRef.current) rendererRef.current.panV = -d.v / rendererRef.current.cam.z;
+    d.down = false;
+  };
+
+  const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    const r = rendererRef.current;
+    if (!r) return;
+    r.panX += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / r.cam.z;
   };
 
   const toWorld = (x: number, y: number): [number, number] => rendererRef.current?.screenToWorld(x, y) ?? [x, y];
@@ -301,11 +331,16 @@ export default function Vivaria() {
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     const d = dragRef.current;
     if (d.down) {
-      const now = performance.now();
-      if (now - d.last > 140) {
-        d.last = now;
-        d.moved = true;
-        eco.nurture(wx, wy);
+      if (!d.moved && Math.abs(e.clientX - d.x0) > 8) d.moved = true;
+      if (d.moved && rendererRef.current) {
+        const r = rendererRef.current;
+        const now = performance.now();
+        const dx = e.clientX - d.lx;
+        r.panX -= dx / r.cam.z;
+        d.v = d.v * 0.6 + (dx / Math.max(1, now - d.lt)) * 16 * 0.4;
+        d.lx = e.clientX;
+        d.lt = now;
+        e.currentTarget.style.cursor = 'grabbing';
       }
       return;
     }
@@ -317,6 +352,10 @@ export default function Vivaria() {
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const eco = ecoRef.current;
     if (!eco) return;
+    if (dragRef.current.moved) {
+      dragRef.current.moved = false;
+      return;
+    }
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     const hit = eco.hitTest(wx, wy);
     if (hit) select(hit.speciesId, hit.id);
@@ -332,7 +371,7 @@ export default function Vivaria() {
       const eco = ecoRef.current;
       setBusy(true);
       setHero(false);
-      if (eco) eco.fx({ kind: 'ripple', x: eco.W / 2, y: eco.H * 0.6, life: 1.4, color: '#9be7ff', size: 120 });
+      if (eco) eco.fx({ kind: 'ripple', x: rendererRef.current?.cam.cx ?? eco.W / 2, y: eco.H * 0.6, life: 1.4, color: '#9be7ff', size: 120 });
       try {
         const res = await fetch('/api/synthesize', {
           method: 'POST',
@@ -348,6 +387,7 @@ export default function Vivaria() {
           // the selected nametag replaces the floating spawn label (no stacked duplicate)
           eco.effects = eco.effects.filter((fx) => !(fx.kind === 'label' && fx.text === rec.name));
           const first = eco.firstOfSpecies(rec.id);
+          if (first && rendererRef.current) rendererRef.current.panX = first.x;
           select(rec.id, first?.id ?? null);
         }
         if (data.event) pushEvent(data.event);
@@ -366,7 +406,7 @@ export default function Vivaria() {
     (kind: WorldEventKind) => {
       const eco = ecoRef.current;
       if (!eco || eco.world) return;
-      eco.triggerWorldEvent(kind);
+      eco.triggerWorldEvent(kind, 15, rendererRef.current?.cam.cx);
       worldChannelRef.current?.send({ type: 'broadcast', event: 'world', payload: { kind } }).catch(() => {});
       const info = WORLD_EVENT_INFO[kind];
       let triggeredBy = '';
@@ -396,6 +436,7 @@ export default function Vivaria() {
   const onPickSpecies = (id: string) => {
     const eco = ecoRef.current;
     const first = eco?.firstOfSpecies(id) ?? null;
+    if (first && rendererRef.current) rendererRef.current.panX = first.x;
     select(id, first?.id ?? null);
   };
 
@@ -423,6 +464,7 @@ export default function Vivaria() {
         onPointerLeave={onPointerUp}
         onPointerMove={onPointerMove}
         onClick={onClick}
+        onWheel={onWheel}
       />
 
       <div
@@ -534,11 +576,34 @@ export default function Vivaria() {
         onPickSpecies={onPickSpecies}
       />
 
+      <canvas
+        ref={minimapRef}
+        className="glass absolute bottom-[92px] right-3 z-10 hidden h-[48px] w-[230px] cursor-pointer rounded-xl sm:block"
+        title="Biosphere map: click to travel"
+        onPointerDown={(e) => {
+          const r = rendererRef.current;
+          const eco = ecoRef.current;
+          if (!r || !eco) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          r.panV = 0;
+          r.panX = ((e.clientX - rect.left) / rect.width) * eco.W;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!e.buttons) return;
+          const r = rendererRef.current;
+          const eco = ecoRef.current;
+          if (!r || !eco) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          r.panX = ((e.clientX - rect.left) / rect.width) * eco.W;
+        }}
+      />
+
       <div className="absolute inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2 px-3">
         {toast ? (
           <div className="glass rounded-full px-4 py-1.5 text-[12.5px] text-white/85">{toast}</div>
         ) : (
-          <div className="rounded-full bg-[#0e102a]/40 px-3 py-1 text-[11.5px] text-white/50 backdrop-blur-sm">Click sky, foliage, or lagoon to nurture</div>
+          <div className="rounded-full bg-[#0e102a]/40 px-3 py-1 text-[11.5px] text-white/50 backdrop-blur-sm">Drag to explore · click sky, foliage, or lagoon to nurture</div>
         )}
         <SpawnBar onSpawn={onSpawn} busy={busy} />
       </div>
