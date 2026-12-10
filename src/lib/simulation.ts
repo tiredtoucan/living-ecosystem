@@ -1,4 +1,4 @@
-import type { CreatureRecord, CreatureTraits } from './types';
+import type { CreatureRecord, CreatureTraits, FloraRecord } from './types';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -24,6 +24,7 @@ export interface Resource {
   life: number;
   phase: number;
   hue: number;
+  plantId?: number;
 }
 
 export interface Agent {
@@ -80,7 +81,9 @@ export type SimEvent =
   | { type: 'death'; species: Species; agent: Agent; cause: DeathCause }
   | { type: 'extinct'; species: Species }
   | { type: 'revive'; species: Species }
-  | { type: 'world'; kind: WorldEventKind };
+  | { type: 'world'; kind: WorldEventKind }
+  | { type: 'flora-meal'; plant: Plant }
+  | { type: 'flora-seed'; plant: Plant; child: Plant };
 
 export type WorldEventKind = 'cloud-bloom' | 'solar-flare' | 'night-chill';
 
@@ -111,7 +114,37 @@ export interface Plant {
   bendV: number;
   phase: number;
   bloom: number;
+  age?: number;
+  record?: FloraRecord;
+  fruitTimer?: number;
+  seedTimer?: number;
+  meals?: number;
+  seedlings?: number;
 }
+
+export type FloraStage = 'sprout' | 'thriving' | 'blooming' | 'ancient';
+export function floraStageOf(p: Plant): FloraStage {
+  const a = p.age ?? 999;
+  return a < 20 ? 'sprout' : a < 70 ? 'thriving' : a < 160 ? 'blooming' : 'ancient';
+}
+export function floraScale(p: Plant) {
+  if (!p.record) return 1;
+  const st = floraStageOf(p);
+  const a = p.age ?? 999;
+  return st === 'sprout' ? 0.4 + 0.4 * (a / 20) : st === 'thriving' ? 0.8 + 0.2 * ((a - 20) / 50) : st === 'blooming' ? 1 : 1.1;
+}
+export const NATIVE_PLANT_NAMES: Record<string, [string, string]> = {
+  mushroom: ['Glowcap Mushroom', 'A native bioluminescent fungus whose caps drop luminous spores for grazers.'],
+  tree: ['Ancient Lumen Tree', 'A towering native canopy tree; its crown hides perching fliers and ripe glowfruit.'],
+  fern: ['Starlit Fern', 'Curling fronds that store a little moonlight and feed meadow grazers.'],
+  flower: ['Wild Glowbloom', 'A tiny native wildflower that opens wider when creatures pass by.'],
+  bush: ['Berry Glade Shrub', 'A dense shrub heavy with soft pink berries.'],
+  kelp: ['Ribbon Kelp', 'Native kelp that sways with the lagoon current and sheds edible algae.'],
+  coral: ['Ember Coral', 'A native coral branch where swimmers tuck in to sleep.'],
+  reed: ['Marsh Cattail', 'Shoreline reeds that shelter the marsh edge.'],
+  lily: ['Moon Lily Pad', 'A floating pad with a single glowing blossom.'],
+  grass: ['Meadow Grass', 'Soft native grass that ripples in the wind.'],
+};
 
 export type ActivePeriod = 'diurnal' | 'nocturnal' | 'crepuscular';
 export type LifeStage = 'hatchling' | 'adult' | 'elder';
@@ -398,9 +431,40 @@ export class Ecosystem {
   }
 
   private updatePlants(dt: number) {
+    const daylight = this.daylight();
+    const newPlants: Plant[] = [];
     for (const p of this.plants) {
       p.phase += dt;
+      p.age = (p.age ?? 200) + dt;
       p.bloom = Math.max(0, p.bloom - dt * 0.15);
+      if (p.record) {
+        const ft = p.record.traits;
+        const st = floraStageOf(p);
+        if (st !== 'sprout') {
+          p.fruitTimer = (p.fruitTimer ?? 0) + dt * (0.12 + (ft.growthRate ?? 5) * 0.035) * (0.5 + daylight + p.bloom);
+          if (p.fruitTimer >= 1) {
+            p.fruitTimer = 0;
+            if (this.fruitsOn(p) < Math.max(2, Math.min(8, ft.maxFruits ?? 4))) this.growFruit(p);
+          }
+          if (st === 'blooming' || st === 'ancient') {
+            p.seedTimer = (p.seedTimer ?? rand(20, 50)) - dt * (0.6 + daylight);
+            if (p.seedTimer <= 0) {
+              p.seedTimer = rand(40, 70);
+              const kin = this.plants.filter((q) => q.record?.id === p.record!.id).length + newPlants.filter((q) => q.record?.id === p.record!.id).length;
+              if ((p.seedlings ?? 0) < 3 && kin < 5) {
+                const child = this.makeFloraPlant(p.record, clamp(p.nx + (Math.random() < 0.5 ? -1 : 1) * rand(0.006, 0.02), 0.01, 0.99), 0);
+                if (child) {
+                  newPlants.push(child);
+                  p.seedlings = (p.seedlings ?? 0) + 1;
+                  const [cx, cy] = this.plantBase(child);
+                  this.fx({ kind: 'sparkle', x: cx, y: cy - 6, life: 1.2, color: ft.accentColor ?? '#c6ff7a', color2: '#ffffff', size: 22 });
+                  this.onEvent?.({ type: 'flora-seed', plant: p, child });
+                }
+              }
+            }
+          }
+        }
+      }
       const [tx, ty] = this.plantTip(p);
       const reach = p.kind === 'tree' || p.kind === 'mushroom' ? 34 : 18;
       for (const a of this.agents) {
@@ -412,6 +476,138 @@ export class Ecosystem {
       p.bendV += (-p.bend * k - p.bendV * 3.2) * dt;
       p.bend = clamp(p.bend + p.bendV * dt, -0.9, 0.9);
     }
+    if (newPlants.length) this.plants.push(...newPlants);
+  }
+
+  /* ---------------- inventable flora ---------------- */
+
+  private kindForCategory(c: string): PlantKind {
+    switch (c) {
+      case 'tree':
+        return 'tree';
+      case 'mushroom':
+        return 'mushroom';
+      case 'kelp':
+        return 'kelp';
+      case 'coral':
+        return 'coral';
+      case 'flower':
+        return 'flower';
+      default:
+        return 'fern';
+    }
+  }
+
+  private makeFloraPlant(rec: FloraRecord, nx: number, age: number): Plant | null {
+    const t = rec.traits;
+    const aquatic = t.category === 'kelp' || t.category === 'coral' || t.habitat === 'lagoon';
+    if (aquatic) nx = clamp(Math.max(nx, SHORE_FRAC + 0.02), 0.01, 0.99);
+    else nx = clamp(Math.min(nx, SHORE_FRAC - 0.015), 0.01, 0.99);
+    const kind = this.kindForCategory(t.category);
+    const mh = clamp(Number(t.maxHeight) || 5, 1, 10);
+    const h = kind === 'tree' ? 120 + mh * 18 : kind === 'kelp' ? 50 + mh * 10 : 36 + mh * 9;
+    const hue = (() => {
+      const m = /^#?([0-9a-f]{6})/i.exec(t.primaryColor ?? '');
+      if (!m) return 160;
+      const n = parseInt(m[1], 16);
+      const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      if (max === min) return 160;
+      let hh = max === r ? (g - b) / (max - min) : max === g ? 2 + (b - r) / (max - min) : 4 + (r - g) / (max - min);
+      hh *= 60;
+      return (hh + 360) % 360;
+    })();
+    return { id: this.nextId++, kind, nx, depth: 1, h, hue, bend: 0, bendV: 1.2, phase: rand(0, 10), bloom: 0.6, age, record: rec, fruitTimer: 0.5, meals: 0, seedlings: 0 };
+  }
+
+  hasFlora(id: string) {
+    return this.plants.some((p) => p.record?.id === id);
+  }
+
+  addFlora(rec: FloraRecord, opts: { celebrate?: boolean; age?: number; nx?: number } = {}): Plant | null {
+    const nx = opts.nx ?? (typeof rec.spawn_x === 'number' ? (rec.spawn_x <= 1 ? rec.spawn_x : rec.spawn_x / this.W) : rand(0.05, 0.95));
+    const p = this.makeFloraPlant(rec, nx, opts.age ?? 0);
+    if (!p) return null;
+    this.plants.push(p);
+    if (opts.celebrate !== false) {
+      const [bx, by] = this.plantBase(p);
+      const col = rec.traits.primaryColor ?? '#9be7ff';
+      this.fx({ kind: 'ripple', x: bx, y: by, life: 1.6, color: col, size: 90 });
+      this.fx({ kind: 'sparkle', x: bx, y: by - 10, life: 1.4, color: rec.traits.accentColor ?? '#fff', color2: col, size: 50 });
+      this.fx({ kind: 'label', x: bx, y: by - p.h * this.scale - 18, life: 6, color: col, size: 1, text: rec.name });
+    }
+    return p;
+  }
+
+  setFlora(list: FloraRecord[]) {
+    for (const rec of list) {
+      if (rec.status === 'withered' || this.hasFlora(rec.id)) continue;
+      const p = this.addFlora(rec, { celebrate: false, age: rand(70, 150) });
+      if (p) {
+        const c = this.makeFloraPlant(rec, p.nx + (Math.random() < 0.5 ? -1 : 1) * rand(0.006, 0.015), rand(25, 60));
+        if (c) this.plants.push(c);
+      }
+    }
+  }
+
+  fruitsOn(p: Plant) {
+    let n = 0;
+    for (const r of this.resources) if (r.plantId === p.id) n++;
+    return n;
+  }
+
+  private growFruit(p: Plant) {
+    const [tx, ty] = this.plantTip(p);
+    const sc = floraScale(p);
+    const h = p.h * this.scale * sc;
+    const aquatic = p.kind === 'kelp' || p.kind === 'coral';
+    const r = this.spawnResource(aquatic ? 'flora' : 'flora', tx + rand(-h * 0.25, h * 0.25), ty + h * rand(0.05, 0.45));
+    r.plantId = p.id;
+    r.value = 14 + (Number(p.record?.traits.fruitNutrition) || 5) * 2;
+    r.hue = p.hue;
+    r.life = 120;
+    r.r = rand(2.6, 4);
+  }
+
+  nurturePlant(p: Plant) {
+    p.bloom = 1;
+    p.bendV += 3;
+    const max = p.record ? Math.max(2, Math.min(8, p.record.traits.maxFruits ?? 4)) : 3;
+    for (let i = 0; i < 3 && (p.record ? this.fruitsOn(p) < max : true); i++) {
+      if (p.record) this.growFruit(p);
+      else {
+        const [tx, ty] = this.plantTip(p);
+        this.spawnResource('flora', tx + rand(-14, 14), ty + rand(0, 20));
+      }
+    }
+    const [tx, ty] = this.plantTip(p);
+    this.fx({ kind: 'sparkle', x: tx, y: ty, life: 1.2, color: '#ffe66d', color2: '#c6ff7a', size: 50 });
+  }
+
+  plantHit(x: number, y: number): Plant | null {
+    let best: Plant | null = null;
+    let bestScore = Infinity;
+    for (const p of this.plants) {
+      if (p.kind === 'grass') continue;
+      const [bx, by] = this.plantBase(p);
+      const h = p.h * this.scale * floraScale(p);
+      const halfW = Math.max(10, h * (p.kind === 'tree' ? 0.3 : 0.35));
+      const tipX = bx + p.bend * h * 0.35;
+      const midX = (bx + tipX) / 2;
+      if (y > by + 6 || y < by - h - (p.kind === 'tree' ? h * 0.25 : 10)) continue;
+      if (Math.abs(x - midX) > halfW) continue;
+      const score = Math.abs(x - midX) + (p.record ? -1000 : 0) + (p.kind === 'tree' ? 30 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  plantById(id: number | null | undefined) {
+    if (id == null) return null;
+    return this.plants.find((p) => p.id === id) ?? null;
   }
 
   private plantsNear(x: number, y: number, radius: number, cb: (p: Plant, d: number) => void) {
@@ -1154,6 +1350,13 @@ export class Ecosystem {
               const sp = this.species.get(a.speciesId);
               if (sp) sp.meals++;
               best.life = 0;
+              if (best.plantId != null) {
+                const host = this.plants.find((q) => q.id === best!.plantId);
+                if (host) {
+                  host.meals = (host.meals ?? 0) + 1;
+                  this.onEvent?.({ type: 'flora-meal', plant: host });
+                }
+              }
               this.fx({ kind: 'sparkle', x: best.x, y: best.y, life: 0.7, color: t.accentColor, color2: '#ffffff', size: 12 + a.r });
               this.plantsNear(best.x, best.y, 40, (p) => (p.bendV += (Math.random() - 0.5) * 2));
             }

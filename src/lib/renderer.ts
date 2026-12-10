@@ -1,5 +1,5 @@
 import type { CreatureTraits } from './types';
-import { Ecosystem, Agent, Effect, Resource, Plant, hashString, lifeStageOf, locomotionOf, terrainFrac, WATER_FRAC, SHORE_FRAC } from './simulation';
+import { Ecosystem, Agent, Effect, Resource, Plant, hashString, lifeStageOf, locomotionOf, terrainFrac, WATER_FRAC, SHORE_FRAC, floraScale } from './simulation';
 
 /* ------------------------------------------------------------------ */
 /* Small colour helpers                                                */
@@ -999,6 +999,57 @@ export class Renderer {
   private drawPlant(eco: Ecosystem, p: Plant, day: number, time: number) {
     const ctx = this.ctx;
     const [bx, by] = eco.plantBase(p);
+    const fsc = floraScale(p);
+    if (p.record) {
+      const img = getSvgImage(p.record.traits.customSvg);
+      if (img) {
+        const S = p.h * eco.scale * fsc * 1.12;
+        const sway = Math.sin(time * 1.1 + p.phase) * 0.05 + p.bend * 0.5;
+        const glow = ((Number(p.record.traits.bioluminescence) || 5) / 10) * (0.35 + 0.65 * (1 - day)) + p.bloom * 0.5;
+        const gg = ctx.createRadialGradient(bx, by - S * 0.5, 2, bx, by - S * 0.5, S * 0.75);
+        gg.addColorStop(0, rgba(p.record.traits.primaryColor || '#9be7ff', 0.35 * glow));
+        gg.addColorStop(1, rgba(p.record.traits.primaryColor || '#9be7ff', 0));
+        ctx.fillStyle = gg;
+        ctx.fillRect(bx - S, by - S * 1.3, S * 2, S * 1.4);
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(sway);
+        ctx.drawImage(img, -S / 2, -S * 0.9, S, S);
+        ctx.restore();
+        if (this.selectedPlantId === p.id) this.drawPlantRing(bx, by - S * 0.45, S * 0.6, time);
+        return;
+      }
+    }
+    if (this.selectedPlantId === p.id) this.drawPlantRing(bx, by - p.h * eco.scale * fsc * 0.5, Math.max(16, p.h * eco.scale * fsc * 0.55), time);
+    if (fsc !== 1) {
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(fsc, fsc);
+      ctx.translate(-bx, -by);
+      this.drawPlantInner(eco, p, day, time, bx, by);
+      ctx.restore();
+      return;
+    }
+    this.drawPlantInner(eco, p, day, time, bx, by);
+  }
+
+  selectedPlantId: number | null = null;
+
+  private drawPlantRing(x: number, y: number, r: number, time: number) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 5]);
+    ctx.lineDashOffset = -time * 20;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 0.8, r, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawPlantInner(eco: Ecosystem, p: Plant, day: number, time: number, bx: number, by: number) {
+    const ctx = this.ctx;
     const h = p.h * eco.scale;
     const night = 1 - day;
     const sway = Math.sin(time * 1.1 + p.phase) * 0.06 + p.bend;
