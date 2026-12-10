@@ -16,6 +16,8 @@ export type CreatureHabitat =
   | 'lagoon'
   | 'canopy';
 
+export type CreatureLocomotion = 'walker' | 'flier' | 'swimmer' | 'amphibious';
+
 export type CreatureBodyShape =
   | 'jelly'
   | 'crab'
@@ -58,6 +60,7 @@ export interface CreatureTraits {
   activePeriod?: CreatureActivePeriod;
   habitat?: CreatureHabitat;
   preferredFood?: string;
+  locomotion?: CreatureLocomotion;
 }
 
 export type CreatureStatus = 'alive' | 'extinct';

@@ -7,6 +7,7 @@ import type {
   CreatureBodyShape,
   CreatureDiet,
   CreatureHabitat,
+  CreatureLocomotion,
   CreaturePattern,
   CreatureRecord,
   CreatureTraits,
@@ -26,6 +27,12 @@ const VALID_HABITATS: CreatureHabitat[] = [
   'meadow',
   'lagoon',
   'canopy',
+];
+const VALID_LOCOMOTIONS: CreatureLocomotion[] = [
+  'walker',
+  'flier',
+  'swimmer',
+  'amphibious',
 ];
 
 const ipLastSpawnAt = new Map<string, number>();
@@ -440,6 +447,25 @@ function synthesizeFallback(prompt: string): { name: string; traits: CreatureTra
     },
   };
 
+  const locomotion: CreatureLocomotion =
+    hasAny(lower, ['frog', 'toad', 'newt', 'salamander', 'turtle', 'otter', 'crocodile', 'amphib', 'serpent', 'snake', 'duck']) ||
+    bodyShape === 'serpent'
+      ? 'amphibious'
+      : zone === 'sky' ||
+          diet === 'cloud-eater' ||
+          appendage === 'wings' ||
+          bodyShape === 'moth' ||
+          hasAny(lower, ['fly', 'wing', 'owl', 'bird', 'bat', 'bee', 'dragon', 'butterfly', 'soar', 'cloud', 'sky'])
+        ? 'flier'
+        : zone === 'water' ||
+            habitat === 'lagoon' ||
+            appendage === 'fins' ||
+            bodyShape === 'jelly' ||
+            bodyShape === 'orb' ||
+            hasAny(lower, ['swim', 'fish', 'whale', 'shark', 'squid', 'octo', 'jelly', 'reef', 'lagoon', 'pond', 'ocean', 'sea'])
+          ? 'swimmer'
+          : 'walker';
+
   const traits: CreatureTraits = {
     diet,
     speed: clampInt(speed, 1, 10, 5),
@@ -466,6 +492,7 @@ function synthesizeFallback(prompt: string): { name: string; traits: CreatureTra
     activePeriod,
     habitat,
     preferredFood: preferredFoodMap[diet][habitat],
+    locomotion,
   };
 
   return { name, traits };
@@ -523,13 +550,18 @@ function sanitizeAIResult(
       typeof t.preferredFood === 'string' && t.preferredFood.trim().length > 0
         ? t.preferredFood.trim().slice(0, 64)
         : fallback.traits.preferredFood,
+    locomotion: pickValid(
+      t.locomotion,
+      VALID_LOCOMOTIONS,
+      fallback.traits.locomotion ?? 'walker'
+    ),
   };
 
   return { name, traits };
 }
 
-const SYSTEM_PROMPT = `You are the geneticist and vector illustrator for Vivaria, a panoramic miniature living biosphere that cycles smoothly between Golden Day and Deep Bioluminescent Night.
-Convert the user's creature description into a whimsical, vivid, unmistakable species JSON object WITH a bespoke, miniature-readable vector illustration in customSvg.
+const SYSTEM_PROMPT = `You are the geneticist and vector illustrator for Vivaria, a panoramic cross-section miniature living terrarium (Fungi Ridge on left, Canopy Forest & Wildflower Meadow in center, Cutaway Lagoon on right) cycling smoothly between Golden Day and Deep Bioluminescent Night.
+Convert the user's creature description into a whimsical, vivid, unmistakable species JSON object WITH grounded biology and a bespoke, ultra-crisp miniature vector illustration in customSvg.
 Return ONLY valid JSON with this exact shape:
 {
   "name": "Creative 2-3 word species name",
@@ -544,6 +576,7 @@ Return ONLY valid JSON with this exact shape:
     "lifespanSec": 90-240,
     "zone": "sky" | "canopy" | "ground" | "water" | "any",
     "habitat": "cloud_shelf" | "fungi_grove" | "meadow" | "lagoon" | "canopy",
+    "locomotion": "walker" | "flier" | "swimmer" | "amphibious",
     "activePeriod": "diurnal" | "nocturnal" | "crepuscular",
     "preferredFood": "short vivid 2-5 word diet phrase (e.g. 'thunderhead wisps', 'glowing fern berries', 'slow pond-gliders')",
     "bodyShape": "jelly" | "crab" | "serpent" | "moth" | "orb" | "beetle" | "blob" | "spiky",
@@ -557,13 +590,14 @@ Return ONLY valid JSON with this exact shape:
     "customSvg": "<svg viewBox=\\"-50 -50 100 100\\">...</svg>"
   }
 }
-CRITICAL rules for miniature-scale customSvg readability:
-- Must be a single clean <svg viewBox="-50 -50 100 100"> facing RIGHT (+x is front/head, -x is tail/back), centered at (0,0), boldly filling roughly -40..40 so it stays unmistakable even when rendered at miniature scale (22-38px)!
+CRITICAL rules for biology & locomotion:
+- Choose locomotion faithfully: ground beetles/crabs/mammals/blobs → "walker" (stays on dry hills/meadow); fish/jellies/sea creatures → "swimmer" (stays inside the lagoon water); moths/owls/birds/cloud-eaters/winged spirits → "flier" (soars in sky/canopy and perches on branches); frogs/serpents/otters/turtles → "amphibious" (walks dry land AND swims in the lagoon).
+- Match activePeriod ("diurnal" | "nocturnal" | "crepuscular") naturally to the creature's vibe so day/night sleep vs hunting rhythms feel authentic and dramatic!
+CRITICAL rules for ultra-crisp miniature customSvg readability:
+- Must be a single clean <svg viewBox="-50 -50 100 100"> facing RIGHT (+x is front/head, -x is tail/back), centered at (0,0), boldly filling roughly -42..42 so it stays unmistakable even at miniature 18-32px scale!
 - Use ONLY safe elements: svg, g, path, circle, ellipse, rect, polygon, polyline, line, defs, radialGradient, linearGradient, stop. NEVER use text, style, script, filter, image, or external URLs.
-- Craft 10-16 bold, expressive layered vector shapes that unmistakably depict the user's exact creature (distinct silhouette: snapping claws & wide carapace for a crab, sweeping veined wings for a moth, feathered tufts & brass gears for a clockwork owl, translucent fluted bell & trailing tentacles for a jelly, segmented undulating body for a serpent, gleaming armored elytra for a beetle).
-- DUAL DAY/NIGHT CONTRAST: Give the main silhouette a subtle dark outline (stroke="#0B1220" stroke-opacity="0.72" stroke-width="2") PLUS bright luminous inner highlights & accent strokes so the creature reads crisply against BOTH bright Golden Day skies AND Deep Bioluminescent Night!
-- Include expressive, clearly readable eyes facing right (+x) with bright white specular dots.
-- Keep customSvg compact (under 2400 characters).`;
+- Craft 10-15 bold, clean layered silhouettes with a crisp dark outer contour (stroke="#0B1220" stroke-opacity="0.78" stroke-width="2.2") PLUS bright luminous inner highlights so the creature reads crisply against BOTH bright Golden Day skies AND Deep Bioluminescent Night!
+- Include clearly readable eyes facing right (+x) with bright white specular dots. Keep customSvg compact (under 2400 characters).`;
 
 let gatewayAuthDisabled = false;
 
