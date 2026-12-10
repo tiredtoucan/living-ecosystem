@@ -1,5 +1,5 @@
 import type { CreatureTraits } from './types';
-import { Ecosystem, Agent, Effect, Resource, Plant, ZONE_BANDS, hashString, lifeStageOf } from './simulation';
+import { Ecosystem, Agent, Effect, Resource, Plant, hashString, lifeStageOf, locomotionOf, terrainFrac, WATER_FRAC, SHORE_FRAC } from './simulation';
 
 /* ------------------------------------------------------------------ */
 /* Small colour helpers                                                */
@@ -82,6 +82,7 @@ export interface CreatureDrawOpts {
   moving?: number; // 0..1
   hue?: number; // hue-rotation for mutated offspring (bespoke SVGs)
   glow?: number; // bioluminescence multiplier (stronger at night)
+  eyeScale?: number;
 }
 
 function bodyPath(shape: CreatureTraits['bodyShape'], r: number, phase: number): Path2D {
@@ -467,7 +468,7 @@ export function drawCreature(ctx: CanvasRenderingContext2D, t: CreatureTraits, o
       ctx.stroke();
     }
   }
-  const eyeR = Math.max(2.2, r * 0.21);
+  const eyeR = Math.max(2.2, r * 0.21) * (o.eyeScale ?? 1);
   const lookLX = o.lookX * o.facing;
   const lookLY = o.lookY;
   for (const dx of [0, -r * 0.32]) {
@@ -531,6 +532,8 @@ export interface RenderOpts {
   selectedId?: number | null;
   hoverId?: number | null;
   highlightSpecies?: string | null;
+  zoom?: number;
+  focus?: [number, number] | null;
 }
 
 export class Renderer {
@@ -540,6 +543,9 @@ export class Renderer {
   H = 0;
   dpr = 1;
   private bg: HTMLCanvasElement | null = null;
+  private landNight: HTMLCanvasElement | null = null;
+  private landDay: HTMLCanvasElement | null = null;
+  cam = { z: 1, cx: 0, cy: 0 };
   private stars: Star[] = [];
   private motes: Mote[] = [];
 
@@ -598,76 +604,167 @@ export class Renderer {
     g.fillStyle = sky;
     g.fillRect(0, 0, W, H);
 
-    // distant hills (two layers)
-    const hill = (base: number, amp: number, color: string, freq: number, seed: number) => {
-      const r2 = mulberry32(seed);
-      const o1 = r2() * 10;
-      const o2 = r2() * 10;
+    this.landNight = this.buildLand(false);
+    this.landDay = this.buildLand(true);
+    this.bg = c;
+  }
+
+  private buildLand(dayMode: boolean): HTMLCanvasElement {
+    const W = this.W;
+    const H = this.H;
+    const c = document.createElement('canvas');
+    c.width = Math.round(W * this.dpr);
+    c.height = Math.round(H * this.dpr);
+    const g = c.getContext('2d')!;
+    g.scale(this.dpr, this.dpr);
+    const rnd = mulberry32(dayMode ? 11 : 11);
+    const ty = (x: number) => terrainFrac(Math.min(1, Math.max(0, x / W))) * H;
+    const shore = SHORE_FRAC * W;
+    const wy = WATER_FRAC * H;
+
+    // back layer: misty distant forest silhouettes
+    const layers: [number, string][] = dayMode
+      ? [[H * 0.47, 'rgba(120,160,200,0.45)'], [H * 0.52, 'rgba(80,130,140,0.55)']]
+      : [[H * 0.47, 'rgba(48,34,104,0.55)'], [H * 0.52, 'rgba(26,34,72,0.75)']];
+    for (const [base, color] of layers) {
       g.fillStyle = color;
       g.beginPath();
       g.moveTo(0, H);
-      for (let x = 0; x <= W; x += 8) {
-        const y = base + Math.sin(x * freq + o1) * amp + Math.sin(x * freq * 2.7 + o2) * amp * 0.4;
-        g.lineTo(x, y);
+      g.lineTo(0, base);
+      for (let x = 0; x <= W + 20; x += 16) {
+        const crown = base - 10 - rnd() * 26;
+        g.quadraticCurveTo(x + 8, crown - 10, x + 16, base - rnd() * 8);
       }
       g.lineTo(W, H);
       g.closePath();
       g.fill();
-    };
-    hill(H * 0.44, H * 0.035, 'rgba(46,30,96,0.55)', 0.004, 3);
-    hill(H * 0.5, H * 0.03, 'rgba(26,36,70,0.75)', 0.007, 9);
+    }
 
-    // ground with mossy edge
-    const gTop = H * ZONE_BANDS.ground[0] - 6;
-    g.fillStyle = '#0d241f';
-    g.beginPath();
-    g.moveTo(0, H);
-    for (let x = 0; x <= W; x += 6) g.lineTo(x, gTop + Math.sin(x * 0.012) * 8 + Math.sin(x * 0.041) * 3);
-    g.lineTo(W, H);
-    g.closePath();
-    const groundGrad = g.createLinearGradient(0, gTop, 0, H * 0.84);
-    groundGrad.addColorStop(0, '#1b3d2c');
-    groundGrad.addColorStop(1, '#0a1c18');
-    g.fillStyle = groundGrad;
+    // lagoon water body (cross-section)
+    const wg = g.createLinearGradient(0, wy, 0, H);
+    if (dayMode) {
+      wg.addColorStop(0, 'rgba(90,200,230,0.75)');
+      wg.addColorStop(1, 'rgba(12,70,100,0.95)');
+    } else {
+      wg.addColorStop(0, 'rgba(24,120,160,0.7)');
+      wg.addColorStop(1, 'rgba(3,22,38,0.97)');
+    }
+    g.fillStyle = wg;
+    g.fillRect(shore - 4, wy, W - shore + 4, H - wy);
+
+    // terrain + cutaway soil
+    const contour = () => {
+      g.beginPath();
+      g.moveTo(0, H);
+      for (let x = 0; x <= W; x += 4) g.lineTo(x, ty(x));
+      g.lineTo(W, H);
+      g.closePath();
+    };
+    contour();
+    const sg = g.createLinearGradient(0, H * 0.54, 0, H);
+    if (dayMode) {
+      sg.addColorStop(0, '#3e7a45');
+      sg.addColorStop(0.1, '#5a4330');
+      sg.addColorStop(1, '#22160f');
+    } else {
+      sg.addColorStop(0, '#1b4430');
+      sg.addColorStop(0.1, '#2a1f19');
+      sg.addColorStop(1, '#0c0807');
+    }
+    g.fillStyle = sg;
     g.fill();
-    g.strokeStyle = 'rgba(120,255,170,0.25)';
-    g.lineWidth = 2;
+    // moss shelf along the dry contour
+    g.save();
+    contour();
+    g.clip();
+    g.strokeStyle = dayMode ? 'rgba(110,200,110,0.9)' : 'rgba(60,150,90,0.85)';
+    g.lineWidth = 14;
     g.beginPath();
-    for (let x = 0; x <= W; x += 6) {
-      const y = gTop + Math.sin(x * 0.012) * 8 + Math.sin(x * 0.041) * 3;
-      if (x === 0) g.moveTo(x, y);
-      else g.lineTo(x, y);
+    for (let x = 0; x <= shore; x += 4) {
+      if (x === 0) g.moveTo(x, ty(x));
+      else g.lineTo(x, ty(x));
     }
     g.stroke();
-    // grass tufts & pebbles
-    for (let i = 0; i < W / 9; i++) {
+    // strata lines
+    for (const [off, a] of [[34, 0.08], [70, 0.06], [110, 0.05]] as const) {
+      g.strokeStyle = `rgba(255,210,160,${a})`;
+      g.lineWidth = 2;
+      g.setLineDash([10, 8]);
+      g.beginPath();
+      for (let x = 0; x <= W; x += 6) {
+        const y = ty(x) + off + Math.sin(x * 0.02) * 4;
+        if (x === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    g.setLineDash([]);
+    // roots & pebbles
+    for (let i = 0; i < W / 14; i++) {
       const x = rnd() * W;
-      const y = gTop + Math.sin(x * 0.012) * 8 + 4 + rnd() * (H * 0.2);
-      if (rnd() < 0.6) {
-        g.strokeStyle = `rgba(90,220,140,${0.12 + rnd() * 0.2})`;
-        g.lineWidth = 1;
+      const y0 = ty(x) + 6;
+      if (rnd() < 0.55) {
+        g.strokeStyle = dayMode ? 'rgba(150,110,70,0.45)' : 'rgba(110,80,55,0.4)';
+        g.lineWidth = 1 + rnd() * 1.5;
         g.beginPath();
-        g.moveTo(x, y);
-        g.lineTo(x + (rnd() - 0.5) * 5, y - 4 - rnd() * 6);
+        g.moveTo(x, y0);
+        g.bezierCurveTo(x + (rnd() - 0.5) * 20, y0 + 15, x + (rnd() - 0.5) * 30, y0 + 30, x + (rnd() - 0.5) * 24, y0 + 30 + rnd() * 30);
         g.stroke();
       } else {
-        g.fillStyle = `rgba(40,70,60,${0.5 + rnd() * 0.4})`;
+        g.fillStyle = `rgba(${dayMode ? '120,100,90' : '70,60,58'},${0.4 + rnd() * 0.4})`;
         g.beginPath();
-        g.ellipse(x, y, 2 + rnd() * 3, 1 + rnd() * 2, 0, 0, Math.PI * 2);
+        g.ellipse(x, y0 + 20 + rnd() * (H - y0), 2 + rnd() * 4, 1.5 + rnd() * 2.5, 0, 0, Math.PI * 2);
         g.fill();
       }
     }
+    g.restore();
+    // sandy lagoon bed highlight
+    g.strokeStyle = dayMode ? 'rgba(230,210,160,0.5)' : 'rgba(150,140,110,0.35)';
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let x = shore; x <= W; x += 4) {
+      if (x === shore) g.moveTo(x, ty(x));
+      else g.lineTo(x, ty(x));
+    }
+    g.stroke();
+    return c;
+  }
 
-    // water
-    const wTop = H * 0.83;
-    const water = g.createLinearGradient(0, wTop, 0, H);
-    water.addColorStop(0, 'rgba(30,140,170,0.55)');
-    water.addColorStop(0.3, 'rgba(10,70,100,0.75)');
-    water.addColorStop(1, 'rgba(3,20,35,0.95)');
-    g.fillStyle = water;
-    g.fillRect(0, wTop, W, H - wTop);
+  screenToWorld(x: number, y: number): [number, number] {
+    const { z, cx, cy } = this.cam;
+    return [(x - this.W / 2) / z + cx, (y - this.H / 2) / z + cy];
+  }
 
-    this.bg = c;
+  private updateCamera(eco: Ecosystem, opts: RenderOpts) {
+    const W = this.W;
+    const H = this.H;
+    const tz = opts.zoom ?? 1;
+    let tx = W / 2;
+    let ty = H / 2;
+    if (tz > 1) {
+      const sel = opts.selectedId != null ? eco.agentById(opts.selectedId) : null;
+      if (sel) {
+        tx = sel.x;
+        ty = sel.y;
+      } else if (opts.focus) {
+        [tx, ty] = opts.focus;
+      }
+    }
+    if (!this.cam.cx) {
+      this.cam.cx = W / 2;
+      this.cam.cy = H / 2;
+    }
+    const k = 0.08;
+    this.cam.z += (tz - this.cam.z) * k;
+    const z = this.cam.z;
+    const hw = W / (2 * z);
+    const hh = H / (2 * z);
+    tx = Math.min(W - hw, Math.max(hw, tx));
+    ty = Math.min(H - hh, Math.max(hh, ty));
+    this.cam.cx += (tx - this.cam.cx) * k;
+    this.cam.cy += (ty - this.cam.cy) * k;
+    this.cam.cx = Math.min(W - hw, Math.max(hw, this.cam.cx));
+    this.cam.cy = Math.min(H - hh, Math.max(hh, this.cam.cy));
   }
 
   render(eco: Ecosystem, opts: RenderOpts = {}) {
@@ -675,12 +772,13 @@ export class Renderer {
     const W = this.W;
     const H = this.H;
     const time = eco.time;
+    this.updateCamera(eco, opts);
+    const { z, cx, cy } = this.cam;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#060818';
+    ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(this.dpr * z, 0, 0, this.dpr * z, this.dpr * (W / 2 - cx * z), this.dpr * (H / 2 - cy * z));
     if (this.bg) ctx.drawImage(this.bg, 0, 0, W, H);
-    else {
-      ctx.fillStyle = '#070a1f';
-      ctx.fillRect(0, 0, W, H);
-    }
 
     const day = eco.daylight();
     const night = 1 - day;
@@ -694,48 +792,59 @@ export class Renderer {
       ctx.fillRect(s.x, s.y, s.r, s.r);
     }
 
-    // land plants behind creatures
-    for (const p of eco.plants) if (p.kind !== 'kelp' && p.kind !== 'coral') this.drawPlant(eco, p, day, time);
+    // land & cutaway (night layer, cross-faded to day layer)
+    if (this.landNight) ctx.drawImage(this.landNight, 0, 0, W, H);
+    if (this.landDay && day > 0.01) {
+      ctx.globalAlpha = Math.min(1, day * 1.05);
+      ctx.drawImage(this.landDay, 0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
 
-    // water shimmer
-    const wTop = H * 0.83;
-    // caustics
+    // land plants behind creatures
+    const waterKinds = new Set(['kelp', 'coral', 'lily']);
+    for (const p of eco.plants) if (!waterKinds.has(p.kind)) this.drawPlant(eco, p, day, time);
+
+    // lagoon interior
+    const wTop = eco.waterY;
+    const shore = eco.shoreX;
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(shore - 4, wTop, W - shore + 4, H - wTop);
+    ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 14; i++) {
-      const cx = ((i * 211.7 + time * (8 + (i % 3) * 4)) % (W + 120)) - 60;
-      const cy = wTop + 14 + ((i * 37.3) % (H - wTop - 20));
-      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 34);
+    for (let i = 0; i < 12; i++) {
+      const lx = shore + ((i * 151.7 + time * (8 + (i % 3) * 4)) % (W - shore + 80)) - 40;
+      const ly = wTop + 14 + ((i * 37.3) % Math.max(20, H - wTop - 20));
+      const g = ctx.createRadialGradient(lx, ly, 0, lx, ly, 30);
       g.addColorStop(0, `rgba(140,240,255,${0.07 + 0.08 * day})`);
       g.addColorStop(1, 'rgba(140,240,255,0)');
       ctx.fillStyle = g;
-      ctx.fillRect(cx - 34, cy - 34, 68, 68);
+      ctx.fillRect(lx - 30, ly - 30, 60, 60);
     }
-    ctx.restore();
+    ctx.globalCompositeOperation = 'source-over';
     for (const p of eco.plants) if (p.kind === 'kelp' || p.kind === 'coral') this.drawPlant(eco, p, day, time);
-    // drifting bubbles
     ctx.strokeStyle = 'rgba(200,250,255,0.35)';
     ctx.lineWidth = 1;
-    for (let i = 0; i < 18; i++) {
-      const bx = (i * 97.3 + Math.sin(time + i) * 6) % W;
-      const span = H - wTop;
-      const by = H - ((time * (14 + (i % 4) * 5) + i * 31) % span);
+    for (let i = 0; i < 14; i++) {
+      const bx = shore + ((i * 97.3 + Math.sin(time + i) * 6) % (W - shore));
+      const span = Math.max(10, eco.terrainY(bx) - wTop);
+      const by = eco.terrainY(bx) - ((time * (14 + (i % 4) * 5) + i * 31) % span);
       ctx.beginPath();
       ctx.arc(bx, by, 1.5 + (i % 3), 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(140,240,255,0.18)';
-    ctx.lineWidth = 1.2;
-    for (let k = 0; k < 5; k++) {
-      const y0 = wTop + 6 + k * ((H - wTop) / 5);
-      ctx.beginPath();
-      for (let x = 0; x <= W; x += 10) {
-        const y = y0 + Math.sin(x * 0.02 + time * (1.2 + k * 0.2) + k) * 2.5;
-        if (x === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
+    ctx.restore();
+    // water surface shimmer
+    ctx.strokeStyle = `rgba(170,245,255,${0.35 + 0.2 * day})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let x = shore - 4; x <= W; x += 8) {
+      const y = wTop + Math.sin(x * 0.03 + time * 1.6) * 1.6;
+      if (x <= shore - 4) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
     }
+    ctx.stroke();
+    for (const p of eco.plants) if (p.kind === 'lily') this.drawPlant(eco, p, day, time);
 
     // ambient fireflies
     for (const m of this.motes) {
@@ -770,7 +879,12 @@ export class Renderer {
     const hov = opts.hoverId != null && opts.hoverId !== opts.selectedId ? eco.agentById(opts.hoverId) : null;
     if (hov) this.drawNameTag(hov, 0.85);
 
+    this.drawHabitatLabels(eco, night);
+
+    // back to screen space for overlays
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.drawWorld(eco, time);
+    this.drawForeground(time, night);
 
     // vignette
     const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
@@ -793,11 +907,7 @@ export class Renderer {
       g.addColorStop(1, `rgba(255,214,170,${0.85 * day})`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, W, horizon);
-      // daylight on land and water
-      ctx.fillStyle = `rgba(150,230,170,${0.16 * day})`;
-      ctx.fillRect(0, horizon, W, H * 0.27);
-      ctx.fillStyle = `rgba(120,220,255,${0.14 * day})`;
-      ctx.fillRect(0, H * 0.83, W, H * 0.17);
+
     }
     // dawn / dusk warmth
     const warm = Math.max(0, 1 - Math.abs(day - 0.5) * 2.4);
@@ -908,6 +1018,22 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(tx, ty, cr * 1.05, Math.PI * 1.1, Math.PI * 1.9);
         ctx.stroke();
+        // hanging vines
+        ctx.strokeStyle = `hsla(${p.hue + 10},50%,${18 + 20 * day}%,0.85)`;
+        ctx.lineWidth = 1.2;
+        for (let k = 0; k < 3; k++) {
+          const vx = tx + (k - 1) * cr * 0.7;
+          const vy = ty + cr * 0.5;
+          const len = cr * (0.9 + ((p.id + k) % 3) * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(vx, vy);
+          ctx.quadraticCurveTo(vx + Math.sin(time * 1.2 + p.phase + k) * 4, vy + len * 0.5, vx + Math.sin(time * 1.5 + k) * 6, vy + len);
+          ctx.stroke();
+          ctx.fillStyle = `hsla(${(p.hue + 160) % 360},90%,70%,${0.3 + 0.5 * night})`;
+          ctx.beginPath();
+          ctx.arc(vx + Math.sin(time * 1.5 + k) * 6, vy + len, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
         break;
       }
       case 'fern': {
@@ -963,6 +1089,44 @@ export class Renderer {
         }
         break;
       }
+      case 'grass': {
+        ctx.strokeStyle = `hsla(${p.hue},${45 + 20 * night}%,${20 + 26 * day}%,0.9)`;
+        ctx.lineWidth = 1;
+        for (let k = -1; k <= 1; k++) {
+          ctx.beginPath();
+          ctx.moveTo(bx + k * 2, by);
+          ctx.quadraticCurveTo(bx + k * 3, by - h * 0.6, tx + k * 3 + Math.sin(time * 2 + p.phase + k) * 1.5, ty);
+          ctx.stroke();
+        }
+        break;
+      }
+      case 'reed': {
+        ctx.strokeStyle = `hsla(${p.hue},40%,${22 + 22 * day}%,0.95)`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx, by - h * 0.6, tx, ty);
+        ctx.stroke();
+        ctx.fillStyle = lerpRgb([70, 45, 30], [130, 85, 50], day);
+        ctx.beginPath();
+        ctx.ellipse(tx, ty + 5, 2.2, 6, sway * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'lily': {
+        const bob = Math.sin(time * 1.3 + p.phase) * 1.2;
+        ctx.fillStyle = lerpRgb([30, 90, 60], [70, 170, 90], day, 0.95);
+        ctx.beginPath();
+        ctx.ellipse(bx, by + bob, h * 1.6, h * 0.5, 0, 0.25, Math.PI * 2 - 0.25);
+        ctx.lineTo(bx, by + bob);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = `hsla(${p.hue},80%,${70 + 10 * day}%,${0.8 + 0.2 * night})`;
+        ctx.beginPath();
+        ctx.arc(bx + h * 0.3, by + bob - 2, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
       case 'kelp': {
         ctx.strokeStyle = `hsla(${p.hue},60%,${26 + 14 * day}%,0.8)`;
         ctx.lineWidth = 3;
@@ -989,6 +1153,62 @@ export class Renderer {
     }
     ctx.restore();
     void dark;
+  }
+
+  private drawHabitatLabels(eco: Ecosystem, night: number) {
+    const ctx = this.ctx;
+    const labels: [string, number][] = [
+      ['FUNGI RIDGE', 0.13],
+      ['CANOPY MEADOW', 0.47],
+      ['LAGOON', (SHORE_FRAC + 1) / 2],
+    ];
+    ctx.save();
+    ctx.font = '600 10px var(--font-geist-sans), ui-sans-serif, system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(255,255,255,${0.18 + 0.1 * night})`;
+    for (const [text, nx] of labels) {
+      const x = nx * eco.W;
+      const y = text === 'LAGOON' ? eco.H - 14 : eco.terrainY(x) + 24;
+      ctx.fillText(text.split('').join('\u200a'), x, y);
+    }
+    ctx.restore();
+  }
+
+  private drawForeground(time: number, night: number) {
+    const ctx = this.ctx;
+    const W = this.W;
+    const H = this.H;
+    ctx.save();
+    ctx.fillStyle = `rgba(4,8,14,${0.55 + 0.15 * night})`;
+    const leaf = (x: number, y: number, len: number, ang: number) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang + Math.sin(time * 0.9 + x) * 0.04);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(len * 0.35, -len * 0.18, len, 0);
+      ctx.quadraticCurveTo(len * 0.35, len * 0.18, 0, 0);
+      ctx.fill();
+      ctx.restore();
+    };
+    const L = Math.min(W, H) * 0.16;
+    leaf(-10, H + 6, L * 1.2, -0.9);
+    leaf(-6, H + 10, L, -0.5);
+    leaf(10, H + 4, L * 0.8, -1.25);
+    leaf(W + 10, H + 6, L * 1.2, Math.PI + 0.9);
+    leaf(W + 6, H + 12, L, Math.PI + 0.5);
+    leaf(W - 10, H + 4, L * 0.75, Math.PI + 1.3);
+    ctx.strokeStyle = `rgba(4,8,14,${0.5 + 0.15 * night})`;
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 26; i++) {
+      const x = (i / 26) * W + ((i * 37) % 13);
+      const h = 10 + ((i * 53) % 22);
+      ctx.beginPath();
+      ctx.moveTo(x, H + 2);
+      ctx.quadraticCurveTo(x + 2, H - h * 0.6, x + Math.sin(time * 1.4 + i) * 3 + 3, H - h);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawWorld(eco: Ecosystem, time: number) {
@@ -1101,8 +1321,10 @@ export class Renderer {
     const t = a.traits;
     const pop = Math.min(1, a.spawnT / 0.6);
     const stage = lifeStageOf(a);
-    const grow = stage === 'hatchling' ? 0.6 + 0.4 * Math.min(1, a.age / (a.lifespan * 0.2)) : 1;
+    const grow = stage === 'hatchling' ? 0.58 + 0.3 * Math.min(1, a.age / (a.lifespan * 0.2)) : stage === 'elder' ? 1.12 : 1;
     const ease = (1 - Math.pow(1 - pop, 3)) * grow;
+    const loco = locomotionOf(t);
+    const sleeping = a.state === 'sleep';
     if (a.state === 'hunt' && Math.hypot(a.vx, a.vy) > 20) {
       const g = ctx.createLinearGradient(a.x, a.y, a.x - a.vx * 0.35, a.y - a.vy * 0.35);
       g.addColorStop(0, 'rgba(255,120,110,0.45)');
@@ -1116,20 +1338,49 @@ export class Renderer {
       ctx.stroke();
     }
     if (stage === 'elder') {
-      ctx.strokeStyle = `rgba(255,226,150,${0.35 + 0.15 * Math.sin(a.phase * 3)})`;
+      ctx.strokeStyle = `rgba(235,225,190,${0.35 + 0.15 * Math.sin(a.phase * 3)})`;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(a.x, a.y, a.r * 1.7, 0, Math.PI * 2);
+      ctx.arc(a.x, a.y, a.r * 1.75, 0, Math.PI * 2);
       ctx.stroke();
+      // drifting wisdom motes
+      for (let k = 0; k < 3; k++) {
+        const u = (a.phase * 0.4 + k / 3) % 1;
+        ctx.fillStyle = `rgba(255,230,160,${0.7 * (1 - u)})`;
+        ctx.beginPath();
+        ctx.arc(a.x + Math.sin(u * 6 + k * 2) * a.r, a.y - a.r - u * 16, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (stage === 'hatchling') {
+      const g = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, a.r * 1.6);
+      g.addColorStop(0, 'rgba(255,255,255,0.18)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.r * 1.6, 0, Math.PI * 2);
+      ctx.fill();
     }
     const flying = t.zone === 'sky' || t.bodyShape === 'moth' || t.bodyShape === 'jelly' || t.appendage === 'wings';
-    const bob = flying ? Math.sin(a.phase * 2.5) * a.r * 0.18 : 0;
+    const grounded = loco === 'walker' || (loco === 'amphibious' && a.x < (this.W * SHORE_FRAC));
+    const bob = sleeping
+      ? 0
+      : grounded
+        ? -Math.abs(Math.sin(a.phase * (stage === 'hatchling' ? 11 : 8))) * a.r * (stage === 'hatchling' ? 0.3 : 0.14)
+        : flying || loco === 'swimmer'
+          ? Math.sin(a.phase * 2.5) * a.r * 0.18
+          : 0;
     const dim = opts.highlightSpecies && opts.highlightSpecies !== a.speciesId ? 0.35 : 1;
     const lowEnergy = a.energy < 22;
     ctx.save();
     ctx.translate(a.x, a.y + bob);
     ctx.scale(ease, ease);
-    const moveTilt = t.bodyShape === 'serpent' ? 0 : Math.max(-0.25, Math.min(0.25, a.vy / 220));
+    let moveTilt = t.bodyShape === 'serpent' ? 0 : Math.max(-0.25, Math.min(0.25, a.vy / 220));
+    if (grounded) {
+      const W = this.W;
+      const H = this.H;
+      const slope = (terrainFrac(Math.min(1, (a.x + 5) / W)) - terrainFrac(Math.max(0, (a.x - 5) / W))) * H / 10;
+      moveTilt = Math.atan(slope) * a.facing;
+    }
     ctx.rotate(moveTilt * a.facing);
     drawCreature(ctx, t, {
       r: a.r,
@@ -1141,7 +1392,8 @@ export class Renderer {
       seed: hashString(a.speciesId),
       alpha: dim * (lowEnergy ? 0.7 + 0.3 * Math.sin(a.phase * 6) : 1),
       hue: a.hue,
-      glow: 0.7 + 1.1 * night,
+      glow: sleeping ? 0.5 : 0.7 + 1.1 * night,
+      eyeScale: stage === 'hatchling' ? 1.35 : 1,
     });
     ctx.restore();
 
@@ -1152,6 +1404,16 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(a.x, a.y + bob, a.r * (1.3 + (1 - a.eatFlash) * 0.8), 0, Math.PI * 2);
       ctx.stroke();
+    }
+    if (sleeping) {
+      ctx.save();
+      ctx.font = '600 9px ui-sans-serif, system-ui';
+      for (let k = 0; k < 3; k++) {
+        const u = (a.phase * 0.25 + k / 3) % 1;
+        ctx.fillStyle = `rgba(220,230,255,${0.75 * (1 - u)})`;
+        ctx.fillText('z', a.x + a.r * 0.6 + u * 8, a.y - a.r - u * 16);
+      }
+      ctx.restore();
     }
     if (a.state === 'hunt') {
       ctx.fillStyle = 'rgba(255,90,90,0.9)';
@@ -1360,7 +1622,7 @@ export class Renderer {
 }
 
 /** Renders a single creature portrait into a small canvas (used by the inspector). */
-export function renderPortrait(canvas: HTMLCanvasElement, t: CreatureTraits, phase: number, seed: number) {
+export function renderPortrait(canvas: HTMLCanvasElement, t: CreatureTraits, phase: number, seed: number, scale = 1, eyeScale = 1) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1374,7 +1636,7 @@ export function renderPortrait(canvas: HTMLCanvasElement, t: CreatureTraits, pha
   ctx.clearRect(0, 0, w, h);
   const bespoke = typeof (t as CreatureTraits & { customSvg?: string }).customSvg === 'string';
   const serp = t.bodyShape === 'serpent' && !bespoke;
-  const r = Math.min(w, h) * (serp ? 0.16 : 0.24);
+  const r = Math.min(w, h) * (serp ? 0.16 : 0.24) * scale;
   ctx.save();
   ctx.translate(w / 2 + (serp ? r * 1.6 : 0), h / 2 + (t.bodyShape === 'crab' && !bespoke ? r * 0.2 : 0));
   drawCreature(ctx, t, {
@@ -1385,6 +1647,7 @@ export function renderPortrait(canvas: HTMLCanvasElement, t: CreatureTraits, pha
     lookY: Math.sin(phase * 0.5) * 0.4,
     blink: (phase % 4) < 0.12 ? 1 : 0,
     seed,
+    eyeScale,
   });
   ctx.restore();
 }
