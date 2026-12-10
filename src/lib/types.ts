@@ -45,6 +45,7 @@ export interface CreatureTraits {
   appendage: CreatureAppendage;
   behaviorQuirk: string;
   bio: string;
+  customSvg?: string;
 }
 
 export type CreatureStatus = 'alive' | 'extinct';
@@ -67,6 +68,16 @@ export interface CreatureRecord {
 }
 
 export type EcosystemEventType = 'spawn' | 'breed' | 'hunt' | 'extinct';
+
+export type AnyEcosystemEventType = EcosystemEventType | 'world_event';
+
+export type WorldEventKind = 'cloud_bloom' | 'solar_flare' | 'night_chill';
+
+export interface WorldEventRequest {
+  kind: WorldEventKind;
+  triggeredBy?: string;
+  message?: string;
+}
 
 export interface EcosystemEvent {
   id: string;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '@/lib/supabase';
+import { sanitizeCreatureSvg } from '@/lib/svg-sanitizer';
 import type {
   CreatureAppendage,
   CreatureBodyShape,
@@ -415,13 +416,14 @@ function sanitizeAIResult(
       typeof t.bio === 'string' && t.bio.trim().length > 0
         ? t.bio.trim().slice(0, 160)
         : fallback.traits.bio,
+    customSvg: sanitizeCreatureSvg(t.customSvg ?? raw.customSvg),
   };
 
   return { name, traits };
 }
 
-const SYSTEM_PROMPT = `You are the geneticist for Vivaria, a vibrant bioluminescent living ecosystem sandbox.
-Convert the user's creature description into a whimsical, vivid, distinct species JSON object.
+const SYSTEM_PROMPT = `You are the geneticist and vector illustrator for Vivaria, a lush bioluminescent twilight ecosystem sandbox.
+Convert the user's creature description into a whimsical, vivid, unmistakable species JSON object WITH a bespoke, charming vector illustration in customSvg.
 Return ONLY valid JSON with this exact shape:
 {
   "name": "Creative 2-3 word species name",
@@ -436,16 +438,22 @@ Return ONLY valid JSON with this exact shape:
     "lifespanSec": 90-240,
     "zone": "sky" | "canopy" | "ground" | "water" | "any",
     "bodyShape": "jelly" | "crab" | "serpent" | "moth" | "orb" | "beetle" | "blob" | "spiky",
-    "primaryColor": "#RRGGBB (vivid, pops on dark twilight background)",
+    "primaryColor": "#RRGGBB (vivid, luminous on dark twilight)",
     "secondaryColor": "#RRGGBB",
-    "accentColor": "#RRGGBB (bright highlight)",
+    "accentColor": "#RRGGBB (bright glowing highlight)",
     "pattern": "stripes" | "spots" | "glow" | "rings" | "solid",
     "appendage": "tentacles" | "legs" | "wings" | "fins" | "spikes" | "none",
     "behaviorQuirk": "1 vivid sentence describing a charming or dramatic habit",
-    "bio": "1 short poetic field-guide sentence"
+    "bio": "1 short poetic field-guide sentence",
+    "customSvg": "<svg viewBox=\\"-50 -50 100 100\\">...</svg>"
   }
 }
-Match the user's prompt faithfully! For example, "a shy neon crab that eats clouds" should have bodyShape "crab", zone "sky", diet "cloud-eater", bright neon hex colors, low aggression (1-2), and brisk speed.`;
+CRITICAL rules for customSvg:
+- Must be a single clean <svg viewBox="-50 -50 100 100"> facing RIGHT (+x is front/head, -x is tail/back), centered near (0,0), fitting comfortably inside -44..44.
+- Use ONLY safe elements: svg, g, path, circle, ellipse, rect, polygon, polyline, line, defs, radialGradient, linearGradient, stop. NEVER use text, style, script, filter, image, or external URLs.
+- Craft 10-18 expressive layered vector shapes that unmistakably depict the user's exact creature (e.g. snapping pincers & legs for a crab, brass gears & feathered wings for a clockwork owl, translucent fluted bell & trailing tentacles for a jelly, delicate veined wings for a glass moth).
+- Make it POP on a deep navy twilight background: use a soft translucent radial glow halo behind the body (fill-opacity 0.22), rich layered fills with fill-opacity 0.7-0.95, bright glowing accent strokes (stroke-width 1.5-2.5), and expressive eyes facing right (+x) with tiny white highlight dots!
+- Keep customSvg compact (under 2400 characters).`;
 
 let gatewayAuthDisabled = false;
 
@@ -453,36 +461,60 @@ async function synthesizeWithAI(
   prompt: string,
   fallback: { name: string; traits: CreatureTraits }
 ): Promise<{ name: string; traits: CreatureTraits } | null> {
-  // 1. OpenAI API Key
+  // 1. OpenAI API Key: primary gpt-5.4-mini (sharp bespoke SVGs, fast with reasoning_effort: none),
+  //    automatic fallback to gpt-4.1-mini before deterministic fallback.
   if (process.env.OPENAI_API_KEY) {
-    try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-          temperature: 0.9,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: `Invent this creature: ${prompt}` },
-          ],
-        }),
-        signal: AbortSignal.timeout(9000),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const content = data?.choices?.[0]?.message?.content;
-        if (typeof content === 'string') {
-          const parsed = JSON.parse(content) as Record<string, unknown>;
-          return sanitizeAIResult(parsed, fallback);
+    const attempts: Array<{
+      model: string;
+      extra: Record<string, unknown>;
+      timeoutMs: number;
+    }> = [
+      {
+        model: process.env.OPENAI_MODEL ?? 'gpt-5.4-mini',
+        extra: { reasoning_effort: 'none', max_completion_tokens: 1600 },
+        timeoutMs: 10000,
+      },
+      {
+        model: 'gpt-4.1-mini',
+        extra: { temperature: 0.9, max_completion_tokens: 1600 },
+        timeoutMs: 8000,
+      },
+    ];
+
+    for (const attempt of attempts) {
+      try {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model: attempt.model,
+            ...attempt.extra,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: SYSTEM_PROMPT },
+              { role: 'user', content: `Invent this creature: ${prompt}` },
+            ],
+          }),
+          signal: AbortSignal.timeout(attempt.timeoutMs),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const content = data?.choices?.[0]?.message?.content;
+          if (typeof content === 'string') {
+            const parsed = JSON.parse(content) as Record<string, unknown>;
+            return sanitizeAIResult(parsed, fallback);
+          }
+        } else {
+          console.warn(
+            `[synthesize] OpenAI ${attempt.model} HTTP ${res.status}, trying fallback`
+          );
         }
+      } catch (err) {
+        console.warn(`[synthesize] OpenAI ${attempt.model} error, trying fallback:`, err);
       }
-    } catch (err) {
-      console.warn('[synthesize] OpenAI error, trying next fallback:', err);
     }
   }
 
@@ -507,7 +539,7 @@ async function synthesizeWithAI(
               responseMimeType: 'application/json',
             },
           }),
-          signal: AbortSignal.timeout(9000),
+          signal: AbortSignal.timeout(8000),
         }
       );
       if (res.ok) {
@@ -544,7 +576,7 @@ async function synthesizeWithAI(
             { role: 'user', content: `Invent this creature: ${prompt}` },
           ],
         }),
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(8000),
       });
       if (res.ok) {
         const data = await res.json();

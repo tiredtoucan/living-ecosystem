@@ -1,17 +1,18 @@
 import { connection, NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '@/lib/supabase';
 import type {
+  AnyEcosystemEventType,
   CreaturePatchRequest,
   CreatureRecord,
   EcosystemEvent,
-  EcosystemEventType,
 } from '@/lib/types';
 
-const VALID_EVENT_TYPES: EcosystemEventType[] = [
+const VALID_EVENT_TYPES: AnyEcosystemEventType[] = [
   'spawn',
   'breed',
   'hunt',
   'extinct',
+  'world_event',
 ];
 
 export async function GET() {
@@ -66,10 +67,15 @@ export async function GET() {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const body = (await request.json()) as Partial<CreaturePatchRequest>;
+    const body = (await request.json()) as Partial<
+      Omit<CreaturePatchRequest, 'event_type'> & {
+        event_type?: AnyEcosystemEventType;
+      }
+    >;
     const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const isWorldEventOnly = body.event_type === 'world_event' && !id;
 
-    if (!id) {
+    if (!id && !isWorldEventOnly) {
       return NextResponse.json(
         { error: 'Missing creature id.' },
         { status: 400 }
@@ -104,7 +110,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     let updatedCreature: CreatureRecord | null = null;
-    if (Object.keys(updatePayload).length > 0) {
+    if (id && Object.keys(updatePayload).length > 0) {
       const { data, error } = await supabase
         .from('creatures')
         .update(updatePayload)
@@ -125,7 +131,7 @@ export async function PATCH(request: NextRequest) {
     let createdEvent: EcosystemEvent | null = null;
     if (
       typeof body.event_type === 'string' &&
-      VALID_EVENT_TYPES.includes(body.event_type as EcosystemEventType) &&
+      VALID_EVENT_TYPES.includes(body.event_type as AnyEcosystemEventType) &&
       typeof body.message === 'string' &&
       body.message.trim().length > 0
     ) {
@@ -133,7 +139,7 @@ export async function PATCH(request: NextRequest) {
         .from('ecosystem_events')
         .insert({
           event_type: body.event_type,
-          creature_id: id,
+          creature_id: id || null,
           message: body.message.trim().slice(0, 220),
         })
         .select()
