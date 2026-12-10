@@ -510,6 +510,12 @@ export class Ecosystem {
     }
   }
 
+  /** Silently removes placeholder (local-*) species once real data arrives. */
+  clearLocal() {
+    this.agents = this.agents.filter((a) => !a.speciesId.startsWith('local-'));
+    for (const id of [...this.species.keys()]) if (id.startsWith('local-')) this.species.delete(id);
+  }
+
   private makeSpecies(record: CreatureRecord, extinct = false): Species {
     const rec = { ...record, traits: normalizeTraits(record.traits) };
     return {

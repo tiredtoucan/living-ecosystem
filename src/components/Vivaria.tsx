@@ -166,14 +166,25 @@ export default function Vivaria() {
     };
     window.addEventListener('resize', onResize);
 
-    // initial data
+    // initial data (placeholder starters if the network is slow, so the tank is never empty)
     let cancelled = false;
+    let usedPlaceholder = false;
+    const placeholderTimer = setTimeout(() => {
+      if (!cancelled && eco.stats().total === 0) {
+        usedPlaceholder = true;
+        eco.setSpecies(STARTER_SPECIES);
+      }
+    }, 1200);
     fetch('/api/creatures', { cache: 'no-store' })
       .then((r) => (r.ok ? (r.json() as Promise<CreaturesListResponse>) : Promise.reject(new Error(String(r.status)))))
       .then((data) => {
         if (cancelled) return;
+        clearTimeout(placeholderTimer);
         const list = data.creatures ?? [];
-        eco.setSpecies(list.length ? list : STARTER_SPECIES);
+        if (list.length) {
+          if (usedPlaceholder) eco.clearLocal();
+          eco.setSpecies(list);
+        } else if (!usedPlaceholder) eco.setSpecies(STARTER_SPECIES);
         setEvents((prev) => {
           const merged = [...prev];
           for (const e of data.events ?? []) if (!merged.some((m) => m.id === e.id)) merged.push(e);
@@ -181,11 +192,13 @@ export default function Vivaria() {
         });
       })
       .catch(() => {
+        clearTimeout(placeholderTimer);
         if (!cancelled && eco.stats().total === 0) eco.setSpecies(STARTER_SPECIES);
       });
 
     return () => {
       cancelled = true;
+      clearTimeout(placeholderTimer);
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
       ecoRef.current = null;
