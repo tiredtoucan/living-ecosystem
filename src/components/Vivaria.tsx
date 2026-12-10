@@ -423,12 +423,13 @@ export default function Vivaria() {
         }`}
         style={{ transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
       >
+        <div className="hero-scrim" aria-hidden />
         <h1 className="hero-title text-[clamp(28px,5vw,56px)] font-semibold leading-[1.05] tracking-tight text-white">
           Type any creature.
           <br />
           Watch it come alive.
         </h1>
-        <p className="mt-3 text-[clamp(13px,1.4vw,16px)] text-white/70">It hunts, breeds, or goes extinct in a world shared with everyone here.</p>
+        <p className="hero-sub mt-3 max-w-[520px] text-[clamp(13px,1.4vw,16px)] text-white/85">It hunts, breeds, or goes extinct in a world shared with everyone here.</p>
       </div>
 
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-col items-start gap-2">

@@ -28,11 +28,17 @@ export default function Chronicle({ events, now }: { events: EcosystemEvent[]; n
   }, []);
   // de-noise: at most one birth line so spawns, hunts, extinctions & world events stand out
   const filtered: EcosystemEvent[] = [];
+  const repeats = new Map<string, number>();
   let births = 0;
   for (const e of events) {
+    const prev = filtered.find((f) => f.message === e.message);
+    if (prev) {
+      repeats.set(prev.id, (repeats.get(prev.id) ?? 1) + 1);
+      continue;
+    }
+    if (filtered.length >= 6) continue;
     if (e.event_type === 'breed' && births++ >= 1) continue;
     filtered.push(e);
-    if (filtered.length >= 6) break;
   }
   const shown = filtered.slice(0, open ? 6 : 1);
   return (
@@ -54,7 +60,10 @@ export default function Chronicle({ events, now }: { events: EcosystemEvent[]; n
           return (
             <li key={e.id} className="chronicle-item flex items-start gap-2 text-white/85">
               <Icon size={13} className={`mt-[2px] shrink-0 ${color}`} />
-              <span className="min-w-0 flex-1 line-clamp-2">{e.message}</span>
+              <span className="min-w-0 flex-1 line-clamp-2">
+                {e.message}
+                {(repeats.get(e.id) ?? 1) > 1 && <span className="ml-1.5 rounded-full bg-white/10 px-1.5 text-[10.5px] text-white/60">×{repeats.get(e.id)}</span>}
+              </span>
               <span className="shrink-0 tabular-nums text-white/35">{ago(e.created_at, now)}</span>
             </li>
           );

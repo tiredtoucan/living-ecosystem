@@ -99,3 +99,17 @@ body {
 .hero-title {
   text-shadow: 0 0 40px rgba(155, 231, 255, 0.45), 0 2px 18px rgba(6, 8, 24, 0.8);
 }
+
+.hero-scrim {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(900px, 120vw);
+  height: 340px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(ellipse at center, rgba(6, 8, 24, 0.55) 0%, rgba(6, 8, 24, 0.25) 45%, rgba(6, 8, 24, 0) 72%);
+  z-index: -1;
+}
+.hero-sub {
+  text-shadow: 0 1px 12px rgba(6, 8, 24, 0.95), 0 0 2px rgba(6, 8, 24, 0.9);
+}

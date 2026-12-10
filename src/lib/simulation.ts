@@ -168,8 +168,8 @@ export interface Effect {
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 80;
-const POPULATION_FLOOR = 22;
+const CARRYING_CAPACITY = 58;
+const POPULATION_FLOOR = 18;
 const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
@@ -273,7 +273,7 @@ export function normalizeTraits(t: Partial<CreatureTraits> | null | undefined): 
 }
 
 export function creatureRadius(size: number) {
-  return 4.5 + size * 1.0;
+  return 6.5 + size * 1.45;
 }
 
 /* ------------------------------------------------------------------ */
@@ -291,7 +291,7 @@ export class Ecosystem {
   onEvent?: (e: SimEvent) => void;
   world: WorldState | null = null;
   plants: Plant[] = [];
-  dayClock = DAY_LENGTH * 0.12;
+  dayClock = DAY_LENGTH * 0.545;
   private warpTo: number | null = null;
 
   private nextId = 1;
@@ -494,7 +494,7 @@ export class Ecosystem {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
     const living = alive.slice(0, 24);
-    const founders = clamp(Math.round(58 / Math.max(1, living.length)), 3, 7);
+    const founders = clamp(Math.round(44 / Math.max(1, living.length)), 3, 6);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
@@ -834,7 +834,7 @@ export class Ecosystem {
         if (d2 > vision * vision) continue;
         const d = Math.sqrt(d2) || 0.001;
 
-        const minD = a.r + o.r + 4;
+        const minD = a.r + o.r + (o.speciesId === a.speciesId ? 12 : 5);
         if (d < minD) {
           sepX -= (ox / d) * (minD - d) / minD;
           sepY -= (oy / d) * (minD - d) / minD;
@@ -1058,7 +1058,7 @@ export class Ecosystem {
     const underdog = sp.alive < 5;
     if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 9 : 18;
+    const speciesCap = t.diet === 'carnivore' ? 7 : 14;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;
