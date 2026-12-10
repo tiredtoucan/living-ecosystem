@@ -615,7 +615,7 @@ async function synthesizeWithAI(
     }> = [
       {
         model: process.env.OPENAI_MODEL ?? 'gpt-5.4-mini',
-        extra: { reasoning_effort: 'none', max_completion_tokens: 1600 },
+        extra: { reasoning_effort: 'none', max_completion_tokens: 2200 },
         timeoutMs: 10000,
       },
       {

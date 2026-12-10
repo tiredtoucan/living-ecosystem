@@ -157,11 +157,14 @@ function sanitizeAttributes(attrSource: string, isRootSvg: boolean): string {
 }
 
 /**
- * Strictly sanitizes an AI-generated creature SVG so it can be safely embedded
+ * Strictly sanitizes an AI-generated vector SVG so it can be safely embedded
  * in a data:image/svg+xml URL and drawn onto Canvas 2D.
  * Returns undefined if the SVG is invalid, unsafe, or lacks vector shapes.
  */
-export function sanitizeCreatureSvg(input: unknown): string | undefined {
+export function sanitizeCreatureSvg(
+  input: unknown,
+  viewBox = '-50 -50 100 100'
+): string | undefined {
   if (typeof input !== 'string') return undefined;
   const trimmed = input.trim();
   if (!trimmed || trimmed.length > MAX_SVG_LENGTH * 2) return undefined;
@@ -226,7 +229,7 @@ export function sanitizeCreatureSvg(input: unknown): string | undefined {
       seenRoot = true;
       const extraAttrs = sanitizeAttributes(rawAttrs, true);
       parts.push(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="-50 -50 100 100"${extraAttrs}>`
+        `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="${viewBox}"${extraAttrs}>`
       );
       if (!isSelfClosing) {
         stack.push('svg');
@@ -252,4 +255,8 @@ export function sanitizeCreatureSvg(input: unknown): string | undefined {
   if (!DRAWING_PRIMITIVE_RE.test(result)) return undefined;
 
   return result;
+}
+
+export function sanitizeFloraSvg(input: unknown): string | undefined {
+  return sanitizeCreatureSvg(input, '-50 -90 100 100');
 }

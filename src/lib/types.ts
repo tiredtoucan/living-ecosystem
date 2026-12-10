@@ -84,7 +84,76 @@ export interface CreatureRecord {
 
 export type EcosystemEventType = 'spawn' | 'breed' | 'hunt' | 'extinct';
 
-export type AnyEcosystemEventType = EcosystemEventType | 'world_event';
+export type AnyEcosystemEventType =
+  | EcosystemEventType
+  | 'world_event'
+  | 'flora_spawn'
+  | 'bloom';
+
+export type FloraCategory =
+  | 'tree'
+  | 'mushroom'
+  | 'fern'
+  | 'kelp'
+  | 'coral'
+  | 'flower'
+  | 'vine';
+
+export interface FloraTraits {
+  category: FloraCategory;
+  habitat: CreatureHabitat;
+  growthRate: number; // 1-10
+  maxHeight: number; // 1-10
+  bioluminescence: number; // 1-10
+  fruitNutrition: number; // 1-10
+  maxFruits: number; // 2-8
+  fruitType: string;
+  pollinationStyle: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  quirk: string;
+  bio: string;
+  customSvg?: string;
+}
+
+export type FloraStatus = 'thriving' | 'withered';
+
+export interface FloraRecord {
+  id: string;
+  name: string;
+  prompt: string;
+  creator_name: string;
+  traits: FloraTraits;
+  spawn_x: number;
+  status: FloraStatus;
+  meals_provided: number;
+  seedlings_count: number;
+  created_at: string;
+}
+
+export interface FloraSynthesizeRequest {
+  prompt: string;
+  creatorName?: string;
+  spawnX?: number;
+}
+
+export interface FloraSynthesizeResponse {
+  flora: FloraRecord;
+  event: EcosystemEvent | null;
+  source: 'ai' | 'fallback';
+}
+
+export interface FloraListResponse {
+  flora: FloraRecord[];
+}
+
+export interface FloraPatchRequest {
+  id: string;
+  mealsDelta?: number;
+  seedlingsDelta?: number;
+  status?: FloraStatus;
+}
 
 export type WorldEventKind = 'cloud_bloom' | 'solar_flare' | 'night_chill';
 
