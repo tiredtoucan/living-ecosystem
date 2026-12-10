@@ -67,7 +67,7 @@ export default function FloraInspector({
   const stageScale: Record<FloraStage, number> = { sprout: 0.45, thriving: 0.75, blooming: 0.95, ancient: 1.05 };
 
   return (
-    <aside className="drawer drawer-open glass fixed right-3 top-16 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl">
+    <aside className="drawer drawer-open glass !bg-[#090e1d]/[0.92] backdrop-blur-xl fixed right-3 top-16 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl">
       <div className="flex items-center gap-1 border-b border-white/10 p-2">
         <span className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[12.5px] font-medium text-white">
           <Sprout size={13} /> Flora

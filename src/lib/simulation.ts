@@ -211,21 +211,21 @@ export interface Effect {
 /* Tunables                                                            */
 /* ------------------------------------------------------------------ */
 
-const CARRYING_CAPACITY = 88;
-const POPULATION_FLOOR = 26;
+const CARRYING_CAPACITY = 62;
+const POPULATION_FLOOR = 22;
 const MIN_LIVING_SPECIES = 5;
 const MAX_EFFECTS = 220;
 
 export const ZONE_BANDS: Record<Zone, [number, number]> = {
-  sky: [0.06, 0.32],
-  canopy: [0.3, 0.6],
-  ground: [0.66, 0.78],
-  water: [0.8, 0.94],
+  sky: [0.05, 0.28],
+  canopy: [0.24, 0.5],
+  ground: [0.52, 0.64],
+  water: [0.66, 0.89],
   any: [0.08, 0.9],
 };
 
 /** Water surface (fraction of height) for the cutaway lagoon. */
-export const WATER_FRAC = 0.77;
+export const WATER_FRAC = 0.62;
 
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -235,12 +235,12 @@ const smooth = (a: number, b: number, x: number) => {
 /** Cross-section terrain height (fraction of H) at normalised x: ridge → meadow → lagoon basin. */
 export function terrainFrac(nx: number) {
   // ridge (0-.22) → forest (.22-.46) → meadow (.46-.65) → marsh (.65-.74) → deep lagoon (.74-1)
-  const base = 0.665 + 0.02 * Math.sin(nx * 41 + 1) + 0.009 * Math.sin(nx * 97 + 2);
-  const forest = smooth(0.18, 0.3, nx) * 0.035;
-  const meadow = smooth(0.44, 0.56, nx) * 0.03;
-  const marsh = smooth(0.64, 0.72, nx) * 0.035;
-  const basin = smooth(0.72, 0.8, nx) * 0.2;
-  return Math.min(0.955, base + forest + meadow + marsh + basin);
+  const base = 0.54 + 0.016 * Math.sin(nx * 41 + 1) + 0.007 * Math.sin(nx * 97 + 2);
+  const forest = smooth(0.18, 0.3, nx) * 0.02;
+  const meadow = smooth(0.44, 0.56, nx) * 0.02;
+  const marsh = smooth(0.64, 0.72, nx) * 0.05;
+  const basin = smooth(0.72, 0.8, nx) * 0.28;
+  return Math.min(0.91, base + forest + meadow + marsh + basin);
 }
 
 let SHORE_NX = 0.7;
@@ -835,7 +835,7 @@ export class Ecosystem {
     const alive = records.filter((r) => r.status !== 'extinct');
     const extinct = records.filter((r) => r.status === 'extinct');
     const living = alive.slice(0, 24);
-    const founders = clamp(Math.round(66 / Math.max(1, living.length)), 4, 8);
+    const founders = clamp(Math.round(50 / Math.max(1, living.length)), 3, 6);
     for (const rec of living) this.addSpecies(rec, { founders, celebrate: false, randomAge: true });
     for (const rec of extinct) {
       if (this.species.has(rec.id)) continue;
@@ -1135,8 +1135,8 @@ export class Ecosystem {
       const maxSpeed = (20 + t.speed * 8) * s * wm.speed * this.activity(t) * (stage === 'elder' ? 0.78 : 1);
       const loco = locomotionOf(t);
       let [bt, bb] = this.band(t.zone);
-      if (loco === 'swimmer') [bt, bb] = [this.waterY + 12, this.H * 0.92];
-      if (loco === 'flier' && t.zone !== 'sky' && t.zone !== 'canopy') [bt, bb] = [this.H * 0.1, this.H * 0.56];
+      if (loco === 'swimmer') [bt, bb] = [this.waterY + 12, this.H * 0.88];
+      if (loco === 'flier' && t.zone !== 'sky' && t.zone !== 'canopy') [bt, bb] = [this.H * 0.08, this.H * 0.45];
 
       let dx = 0;
       let dy = 0;
@@ -1181,7 +1181,7 @@ export class Ecosystem {
         !(t.diet === 'carnivore' && carnivoreHeavy) &&
         a.energy > (t.diet === 'carnivore' ? 80 : 64) &&
         (total < CARRYING_CAPACITY || (this.species.get(a.speciesId)?.alive ?? 0) < 5) &&
-        total < CARRYING_CAPACITY + 10;
+        total < CARRYING_CAPACITY + 6;
 
       for (let j = 0; j < agents.length; j++) {
         if (i === j) continue;
@@ -1461,9 +1461,9 @@ export class Ecosystem {
     const sp = this.species.get(a.speciesId);
     if (!sp) return;
     const underdog = sp.alive < 5;
-    if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
+    if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 6 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 10 : 20;
+    const speciesCap = t.diet === 'carnivore' ? 7 : 14;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;

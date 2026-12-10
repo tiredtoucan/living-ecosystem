@@ -79,7 +79,7 @@ export default function Inspector({
 
   return (
     <aside
-      className={`drawer glass fixed right-3 top-16 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl ${
+      className={`drawer glass !bg-[#090e1d]/[0.92] backdrop-blur-xl fixed right-3 top-16 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl ${
         open ? 'drawer-open' : 'drawer-closed'
       }`}
       aria-hidden={!open}
@@ -102,7 +102,7 @@ export default function Inspector({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div key={`${tab}-${species?.id ?? ''}`} className="flex-1 overflow-y-auto p-4">
         {tab === 'creature' && species && t ? (
           <div className="space-y-4">
             <div className="flex items-center gap-3">

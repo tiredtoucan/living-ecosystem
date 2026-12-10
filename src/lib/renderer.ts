@@ -633,8 +633,8 @@ export class Renderer {
 
     // back layer: misty distant forest silhouettes
     const layers: [number, string][] = dayMode
-      ? [[H * 0.58, 'rgba(120,160,200,0.45)'], [H * 0.64, 'rgba(80,130,140,0.55)']]
-      : [[H * 0.58, 'rgba(48,34,104,0.55)'], [H * 0.64, 'rgba(26,34,72,0.75)']];
+      ? [[H * 0.45, 'rgba(120,160,200,0.45)'], [H * 0.51, 'rgba(80,130,140,0.55)']]
+      : [[H * 0.45, 'rgba(48,34,104,0.55)'], [H * 0.51, 'rgba(26,34,72,0.75)']];
     for (const [base, color] of layers) {
       g.fillStyle = color;
       g.beginPath();
@@ -944,7 +944,7 @@ export class Renderer {
     const W = this.W;
     const H = this.H;
     const f = eco.dayFrac;
-    const horizon = H * 0.66;
+    const horizon = H * 0.54;
     if (day > 0.01) {
       const g = ctx.createLinearGradient(0, 0, 0, horizon);
       g.addColorStop(0, `rgba(84,150,230,${0.92 * day})`);
@@ -1763,7 +1763,7 @@ export function renderMinimap(canvas: HTMLCanvasElement, eco: Ecosystem, r: Rend
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  const top = 0.45;
+  const top = 0.35;
   const fy = (f: number) => ((f - top) / (1 - top)) * h;
   // water
   ctx.fillStyle = 'rgba(60,170,210,0.55)';

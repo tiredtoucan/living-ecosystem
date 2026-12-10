@@ -14,6 +14,13 @@ export default function SpawnBar({
   busy: boolean;
 }) {
   const [mode, setMode] = useState<'creature' | 'flora'>('creature');
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const f = () => setNarrow(window.innerWidth < 520);
+    f();
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
   const [prompt, setPrompt] = useState('');
   const [name, setName] = useState('');
   const [exampleIdx, setExampleIdx] = useState(0);
@@ -61,9 +68,13 @@ export default function SpawnBar({
         onChange={(e) => setPrompt(e.target.value)}
         maxLength={140}
         placeholder={
-          mode === 'creature'
-            ? `Type any creature… “${PROMPT_EXAMPLES[exampleIdx % PROMPT_EXAMPLES.length]}”`
-            : `Grow any plant… “${FLORA_EXAMPLES[exampleIdx % FLORA_EXAMPLES.length]}”`
+          narrow
+            ? mode === 'creature'
+              ? 'Type a creature…'
+              : 'Grow a plant…'
+            : mode === 'creature'
+              ? `Type any creature… “${PROMPT_EXAMPLES[exampleIdx % PROMPT_EXAMPLES.length]}”`
+              : `Grow any plant… “${FLORA_EXAMPLES[exampleIdx % FLORA_EXAMPLES.length]}”`
         }
         className="min-w-0 flex-1 bg-transparent py-2 text-[15px] text-white placeholder:text-white/40 focus:outline-none"
         aria-label="Describe a creature"

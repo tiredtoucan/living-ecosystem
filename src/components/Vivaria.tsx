@@ -681,6 +681,7 @@ export default function Vivaria() {
 
       {plant && (
         <FloraInspector
+          key={plant.id}
           plant={plant}
           fruits={eco ? eco.fruitsOn(plant) : 0}
           onClose={() => selectPlant(null)}
