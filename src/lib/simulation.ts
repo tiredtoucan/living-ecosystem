@@ -493,6 +493,9 @@ export class Ecosystem {
 
   private canHunt(h: Agent, p: Agent): boolean {
     if (h.speciesId === p.speciesId || p.dead || p.spawnT < 2.5) return false;
+    // refuge: the last few of a species hide well, so predation alone rarely wipes a species out
+    const psp = this.species.get(p.speciesId);
+    if (psp && psp.alive <= 1) return false;
     const ht = h.traits;
     if (ht.diet === 'carnivore') return p.traits.size <= ht.size + (ht.aggression >= 8 ? 3 : 1.5);
     if (ht.diet === 'omnivore') return h.energy < 45 && p.traits.size <= ht.size - 1.5 && ht.aggression >= 4;
@@ -520,7 +523,7 @@ export class Ecosystem {
 
     let carnivores = 0;
     for (const a of agents) if (a.traits.diet === 'carnivore') carnivores++;
-    const carnivoreHeavy = carnivores > total * 0.34;
+    const carnivoreHeavy = carnivores > total * 0.28;
 
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
@@ -585,8 +588,10 @@ export class Ecosystem {
       const readyToBreed =
         a.breedCooldown <= 0 &&
         a.age > 6 &&
-        a.energy > (t.diet === 'carnivore' ? (carnivoreHeavy ? 92 : 82) : 70) &&
-        total < CARRYING_CAPACITY;
+        !(t.diet === 'carnivore' && carnivoreHeavy) &&
+        a.energy > (t.diet === 'carnivore' ? 80 : 64) &&
+        (total < CARRYING_CAPACITY || (this.species.get(a.speciesId)?.alive ?? 0) < 4) &&
+        total < CARRYING_CAPACITY + 10;
 
       for (let j = 0; j < agents.length; j++) {
         if (i === j) continue;
@@ -645,7 +650,7 @@ export class Ecosystem {
       let lookTX = a.x + a.vx;
       let lookTY = a.y + a.vy;
 
-      const hungry = a.energy < (t.diet === 'carnivore' ? 75 : 85);
+      const hungry = a.energy < (t.diet === 'carnivore' ? 58 : 85);
 
       if (threat) {
         a.state = 'flee';
@@ -676,7 +681,7 @@ export class Ecosystem {
         if (preyD < a.r + prey.r * 0.8) {
           this.eat(a, prey);
           a.huntTimer = 0;
-        } else if (a.huntTimer > 7) {
+        } else if (a.huntTimer > 5) {
           a.huntTimer = 0;
           a.restTimer = 4;
         }
@@ -758,14 +763,16 @@ export class Ecosystem {
 
   private breed(a: Agent, partner: Agent | null) {
     const sp = this.species.get(a.speciesId);
-    if (!sp || this.agents.length >= CARRYING_CAPACITY) return;
+    if (!sp) return;
+    const underdog = sp.alive < 4;
+    if (this.agents.length >= CARRYING_CAPACITY + (underdog ? 10 : 0)) return;
     const t = a.traits;
-    const speciesCap = t.diet === 'carnivore' ? 8 : 13;
+    const speciesCap = t.diet === 'carnivore' ? 6 : 13;
     if (sp.alive >= speciesCap) {
       a.breedCooldown = 6;
       return;
     }
-    const cooldown = 26 - t.reproduction * 1.8;
+    const cooldown = (t.diet === 'carnivore' ? 30 : 22) - t.reproduction * 1.6;
     a.breedCooldown = cooldown * rand(0.9, 1.2);
     a.energy -= 30;
     a.loveFlash = 1;
@@ -774,7 +781,7 @@ export class Ecosystem {
       partner.energy -= 15;
       partner.loveFlash = 1;
     }
-    const litter = t.reproduction >= 8 && this.agents.length < CARRYING_CAPACITY - 4 ? 2 : 1;
+    const litter = (t.reproduction >= 8 && this.agents.length < CARRYING_CAPACITY - 4) || (underdog && this.agents.length < CARRYING_CAPACITY + 8) ? 2 : 1;
     const mx = partner ? (a.x + partner.x) / 2 : a.x;
     const my = partner ? (a.y + partner.y) / 2 : a.y;
     for (let k = 0; k < litter; k++) {
@@ -805,6 +812,7 @@ export class Ecosystem {
     h.energy = Math.min(100, h.energy + 38 + p.r * 1.2);
     h.meals++;
     h.eatFlash = 1;
+    h.restTimer = 10 - h.traits.aggression * 0.5; // digesting
     if (sp) sp.meals++;
     this.fx({ kind: 'burst', x: p.x, y: p.y, life: 0.9, color: '#ff6b6b', color2: p.traits.primaryColor, size: 40 + p.r });
     if (sp && psp) this.onEvent?.({ type: 'hunt', species: sp, hunter: h, prey: p, preySpecies: psp });
