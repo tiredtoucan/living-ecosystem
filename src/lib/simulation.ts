@@ -56,6 +56,7 @@ export interface Agent {
   loveFlash: number;
   meals: number;
   offspring: number;
+  hue: number;
   dead: boolean;
 }
 
@@ -77,7 +78,22 @@ export type SimEvent =
   | { type: 'hunt'; species: Species; hunter: Agent; prey: Agent; preySpecies: Species }
   | { type: 'death'; species: Species; agent: Agent; cause: DeathCause }
   | { type: 'extinct'; species: Species }
-  | { type: 'revive'; species: Species };
+  | { type: 'revive'; species: Species }
+  | { type: 'world'; kind: WorldEventKind };
+
+export type WorldEventKind = 'cloud-bloom' | 'solar-flare' | 'night-chill';
+
+export interface WorldState {
+  kind: WorldEventKind;
+  t: number;
+  duration: number;
+}
+
+export const WORLD_EVENT_INFO: Record<WorldEventKind, { label: string; blurb: string }> = {
+  'cloud-bloom': { label: 'Cloud Bloom', blurb: 'A feast drifts in. Grazers and cloud-eaters boom.' },
+  'solar-flare': { label: 'Solar Flare', blurb: 'Scorching light. Everything burns energy twice as fast.' },
+  'night-chill': { label: 'Night Chill', blurb: 'A frost settles. Creatures slow and food grows scarce.' },
+};
 
 export type EffectKind = 'ripple' | 'sparkle' | 'heart' | 'burst' | 'ghost' | 'label';
 
@@ -203,7 +219,7 @@ export function normalizeTraits(t: Partial<CreatureTraits> | null | undefined): 
 }
 
 export function creatureRadius(size: number) {
-  return 7 + size * 1.55;
+  return 8 + size * 1.9;
 }
 
 /* ------------------------------------------------------------------ */
@@ -219,6 +235,7 @@ export class Ecosystem {
   effects: Effect[] = [];
   species = new Map<string, Species>();
   onEvent?: (e: SimEvent) => void;
+  world: WorldState | null = null;
 
   private nextId = 1;
   private floorTimer = 0;
@@ -394,6 +411,7 @@ export class Ecosystem {
       loveFlash: 0,
       meals: 0,
       offspring: 0,
+      hue: 0,
       dead: false,
     };
     this.agents.push(a);
@@ -521,6 +539,7 @@ export class Ecosystem {
     const agents = this.agents;
     const total = agents.length;
 
+    const wm = this.worldMods();
     let carnivores = 0;
     for (const a of agents) if (a.traits.diet === 'carnivore') carnivores++;
     const carnivoreHeavy = carnivores > total * 0.28;
@@ -546,7 +565,7 @@ export class Ecosystem {
       a.blink = Math.max(0, a.blink - dt * 7);
 
       const vision = (60 + t.vision * 20) * s;
-      const maxSpeed = (22 + t.speed * 9) * s;
+      const maxSpeed = (22 + t.speed * 9) * s * wm.speed;
       const [bt, bb] = this.band(t.zone);
 
       let dx = 0;
@@ -747,7 +766,7 @@ export class Ecosystem {
 
       // --- metabolism
       const effort = a.state === 'hunt' || a.state === 'flee' ? 1.45 : 1;
-      a.energy -= (0.85 + t.size * 0.12 + t.speed * 0.09) * effort * dt;
+      a.energy -= (0.85 + t.size * 0.12 + t.speed * 0.09) * effort * wm.drain * dt;
 
       if (a.energy <= 0) this.kill(a, 'starved');
       else if (a.age >= a.lifespan) this.kill(a, 'old age');
@@ -756,9 +775,51 @@ export class Ecosystem {
     // purge dead
     if (agents.some((a) => a.dead)) this.agents = agents.filter((a) => !a.dead);
 
+    this.updateWorld(dt);
     this.updateResources(dt);
     this.updateEffects(dt);
     this.guardrails(dt);
+  }
+
+  /* ---------------- world events ---------------- */
+
+  worldIntensity(): number {
+    const w = this.world;
+    if (!w) return 0;
+    const fadeIn = Math.min(1, w.t / 1.5);
+    const fadeOut = Math.min(1, (w.duration - w.t) / 2.5);
+    return Math.max(0, Math.min(fadeIn, fadeOut));
+  }
+
+  private worldMods() {
+    const k = this.worldIntensity();
+    const kind = this.world?.kind;
+    return {
+      speed: kind === 'night-chill' ? 1 - 0.45 * k : kind === 'solar-flare' ? 1 + 0.25 * k : 1,
+      drain: kind === 'solar-flare' ? 1 + 1.1 * k : kind === 'night-chill' ? 1 + 0.35 * k : kind === 'cloud-bloom' ? 1 - 0.3 * k : 1,
+      flora: kind === 'cloud-bloom' ? 1 + 2.5 * k : kind === 'night-chill' ? 1 - 0.75 * k : kind === 'solar-flare' ? 1 - 0.3 * k : 1,
+    };
+  }
+
+  triggerWorldEvent(kind: WorldEventKind, duration = 15) {
+    this.world = { kind, t: 0, duration };
+    const info = WORLD_EVENT_INFO[kind];
+    const color = kind === 'cloud-bloom' ? '#ffb3e6' : kind === 'solar-flare' ? '#ffb347' : '#a8d8ff';
+    this.fx({ kind: 'ripple', x: this.W / 2, y: this.H * 0.45, life: 2.2, color, size: Math.max(this.W, this.H) * 0.6 });
+    this.fx({ kind: 'label', x: this.W / 2, y: this.H * 0.4, life: 4.5, color, size: 1.25, text: info.label });
+    if (kind === 'cloud-bloom') {
+      for (let i = 0; i < 12; i++) this.spawnResource('cloud');
+      for (let i = 0; i < 40; i++) this.spawnResource('flora');
+    }
+    this.onEvent?.({ type: 'world', kind });
+  }
+
+  private updateWorld(dt: number) {
+    const w = this.world;
+    if (!w) return;
+    w.t += dt;
+    if (w.kind === 'cloud-bloom' && Math.random() < 3 * dt) this.spawnResource('flora');
+    if (w.t >= w.duration) this.world = null;
   }
 
   private breed(a: Agent, partner: Agent | null) {
@@ -798,6 +859,7 @@ export class Ecosystem {
       child.energy = 50;
       child.breedCooldown = rand(10, 16);
       child.r = creatureRadius(childTraits.size);
+      child.hue = a.hue + hue;
       a.offspring++;
       sp.births++;
       this.onEvent?.({ type: 'birth', species: sp, child, parent: a });
@@ -869,7 +931,8 @@ export class Ecosystem {
     this.resources = this.resources.filter((r) => r.age < r.life && r.life > 0);
     const tc = this.targetCounts();
     // regenerate: steady trickle + faster when depleted
-    const floraRate = 3.5 + Math.max(0, tc.flora - flora) * 0.12;
+    const wm = this.worldMods();
+    const floraRate = (3.5 + Math.max(0, tc.flora - flora) * 0.12) * wm.flora;
     const cloudRate = 0.4 + Math.max(0, tc.cloud - clouds) * 0.25;
     if (flora < tc.flora * 1.15 && Math.random() < floraRate * dt) this.spawnResource('flora');
     if (flora < tc.flora * 0.6 && Math.random() < floraRate * dt) this.spawnResource('flora');

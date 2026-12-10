@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Heart, Skull, Sparkles, Swords } from 'lucide-react';
+import { ChevronDown, ChevronUp, Heart, Skull, Sparkles, Swords, Zap } from 'lucide-react';
 import type { EcosystemEvent } from '@/lib/types';
 
 const ICONS = {
@@ -9,6 +9,7 @@ const ICONS = {
   breed: { Icon: Heart, color: 'text-pink-300' },
   hunt: { Icon: Swords, color: 'text-orange-300' },
   extinct: { Icon: Skull, color: 'text-slate-400' },
+  world_event: { Icon: Zap, color: 'text-amber-200' },
 } as const;
 
 function ago(iso: string, now: number) {
@@ -38,7 +39,7 @@ export default function Chronicle({ events, now }: { events: EcosystemEvent[]; n
       <ul className="mt-1 space-y-1">
         {shown.length === 0 && <li className="text-white/45">The biosphere is quiet… for now.</li>}
         {shown.map((e) => {
-          const { Icon, color } = ICONS[e.event_type] ?? ICONS.spawn;
+          const { Icon, color } = ICONS[e.event_type as keyof typeof ICONS] ?? ICONS.spawn;
           return (
             <li key={e.id} className="chronicle-item flex items-start gap-2 text-white/85">
               <Icon size={13} className={`mt-[2px] shrink-0 ${color}`} />

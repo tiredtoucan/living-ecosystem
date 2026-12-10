@@ -30,6 +30,38 @@ function mulberry32(seed: number) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Bespoke AI SVG creatures (cached as images)                         */
+/* ------------------------------------------------------------------ */
+
+const svgCache = new Map<string, HTMLImageElement | null>();
+
+export function getSvgImage(svg?: string | null): HTMLImageElement | null {
+  if (!svg || typeof window === 'undefined') return null;
+  let img = svgCache.get(svg);
+  if (img === undefined) {
+    let markup = svg.trim();
+    if (!/^<svg[\s>]/i.test(markup)) {
+      svgCache.set(svg, null);
+      return null;
+    }
+    if (!/xmlns=/.test(markup)) markup = markup.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    if (!/<svg[^>]*\swidth=/i.test(markup)) markup = markup.replace(/<svg/i, '<svg width="200" height="200"');
+    const el = new Image();
+    el.decoding = 'async';
+    el.onerror = () => svgCache.set(svg, null);
+    el.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
+    svgCache.set(svg, el);
+    img = el;
+  }
+  return img && img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function customSvgOf(t: CreatureTraits): string | undefined {
+  const v = (t as CreatureTraits & { customSvg?: string }).customSvg;
+  return typeof v === 'string' && v.length > 20 ? v : undefined;
+}
+
+/* ------------------------------------------------------------------ */
 /* Procedural creature drawing (local coords, facing +x)               */
 /* ------------------------------------------------------------------ */
 
@@ -44,6 +76,7 @@ export interface CreatureDrawOpts {
   alpha?: number;
   aura?: boolean;
   moving?: number; // 0..1
+  hue?: number; // hue-rotation for mutated offspring (bespoke SVGs)
 }
 
 function bodyPath(shape: CreatureTraits['bodyShape'], r: number, phase: number): Path2D {
@@ -190,7 +223,7 @@ function drawAppendage(ctx: CanvasRenderingContext2D, t: CreatureTraits, r: numb
       const wag = Math.sin(phase * 7) * 0.45;
       ctx.fillStyle = rgba(t.accentColor, 0.75);
       ctx.save();
-      const tailX = shape === 'serpent' ? -r * 3.6 : -r * 0.95;
+      const tailX = shape === 'serpent' ? -r * 3.15 : -r * 0.95;
       ctx.translate(tailX, 0);
       ctx.rotate(wag);
       ctx.beginPath();
@@ -347,6 +380,26 @@ export function drawCreature(ctx: CanvasRenderingContext2D, t: CreatureTraits, o
     ctx.beginPath();
     ctx.arc(t.bodyShape === 'serpent' ? -r * 1.2 : 0, 0, ar, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  const img = getSvgImage(customSvgOf(t));
+  if (img) {
+    ctx.scale(o.facing, 1);
+    const br = 1 + 0.055 * Math.sin(phase * 3.2);
+    const sz = r * 2.9;
+    if (o.hue) ctx.filter = `hue-rotate(${Math.round(o.hue)}deg)`;
+    ctx.drawImage(img, (-sz / 2) * br, (-sz / 2) / br, sz * br, sz / br);
+    ctx.filter = 'none';
+    // orbiting bioluminescent motes
+    ctx.fillStyle = rgba(t.accentColor, 0.85);
+    for (let i = 0; i < 2; i++) {
+      const ang = phase * 1.7 + i * Math.PI;
+      ctx.beginPath();
+      ctx.arc(Math.cos(ang) * r * 1.5, Math.sin(ang) * r * 0.6 - r * 0.2, Math.max(1.2, r * 0.09), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
   }
 
   ctx.scale(o.facing, 1);
@@ -724,12 +777,75 @@ export class Renderer {
     const hov = opts.hoverId != null && opts.hoverId !== opts.selectedId ? eco.agentById(opts.hoverId) : null;
     if (hov) this.drawNameTag(hov, 0.85);
 
+    this.drawWorld(eco, time);
+
     // vignette
     const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
     v.addColorStop(0, 'rgba(0,0,0,0)');
     v.addColorStop(1, 'rgba(0,0,8,0.45)');
     ctx.fillStyle = v;
     ctx.fillRect(0, 0, W, H);
+  }
+
+  private drawWorld(eco: Ecosystem, time: number) {
+    const k = eco.worldIntensity();
+    const kind = eco.world?.kind;
+    if (!kind || k <= 0) return;
+    const ctx = this.ctx;
+    const W = this.W;
+    const H = this.H;
+    ctx.save();
+    if (kind === 'cloud-bloom') {
+      ctx.fillStyle = `rgba(255,140,215,${0.1 * k})`;
+      ctx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 46; i++) {
+        const sp = 18 + (i % 5) * 9;
+        const x = (i * 197.3 + Math.sin(time * 0.8 + i) * 30 + time * sp * 0.6) % (W + 40) - 20;
+        const y = (i * 83.7 + time * sp) % (H + 40) - 20;
+        ctx.fillStyle = i % 3 ? `rgba(255,190,235,${0.7 * k})` : `rgba(190,240,255,${0.7 * k})`;
+        ctx.beginPath();
+        ctx.ellipse(x, y, 3.2, 1.8, time * 2 + i, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (kind === 'solar-flare') {
+      const sx = W * 0.82;
+      const sy = H * 0.11;
+      const g = ctx.createRadialGradient(sx, sy, 10, sx, sy, Math.max(W, H) * 0.9);
+      g.addColorStop(0, `rgba(255,220,140,${0.55 * k})`);
+      g.addColorStop(0.35, `rgba(255,140,60,${0.22 * k})`);
+      g.addColorStop(1, `rgba(255,90,40,${0.08 * k})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 14; i++) {
+        const ang = (i / 14) * Math.PI * 2 + time * 0.15;
+        const len = Math.max(W, H) * (0.5 + 0.2 * Math.sin(time * 2 + i));
+        ctx.strokeStyle = `rgba(255,190,90,${0.12 * k})`;
+        ctx.lineWidth = 18 + 10 * Math.sin(time * 3 + i);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+    } else if (kind === 'night-chill') {
+      ctx.fillStyle = `rgba(110,170,255,${0.18 * k})`;
+      ctx.fillRect(0, 0, W, H);
+      const fr = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.7);
+      fr.addColorStop(0, 'rgba(220,240,255,0)');
+      fr.addColorStop(1, `rgba(220,240,255,${0.35 * k})`);
+      ctx.fillStyle = fr;
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = `rgba(240,250,255,${0.85 * k})`;
+      for (let i = 0; i < 70; i++) {
+        const sp = 20 + (i % 4) * 10;
+        const x = (i * 151.7 + Math.sin(time + i) * 20) % W;
+        const y = (i * 67.3 + time * sp) % (H + 20) - 10;
+        ctx.beginPath();
+        ctx.arc(x, y, 1 + (i % 3) * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
   }
 
   private drawResource(r: Resource, time: number) {
@@ -799,6 +915,7 @@ export class Renderer {
       blink: a.blink,
       seed: hashString(a.speciesId),
       alpha: dim * (lowEnergy ? 0.7 + 0.3 * Math.sin(a.phase * 6) : 1),
+      hue: a.hue,
     });
     ctx.restore();
 

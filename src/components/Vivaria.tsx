@@ -1,15 +1,19 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Leaf } from 'lucide-react';
+import { Leaf, QrCode } from 'lucide-react';
 import type { CreatureRecord, CreaturesListResponse, EcosystemEvent, SynthesizeResponse } from '@/lib/types';
-import { Ecosystem, SimEvent, Species } from '@/lib/simulation';
+import { Ecosystem, SimEvent, Species, WORLD_EVENT_INFO } from '@/lib/simulation';
+import type { WorldEventKind } from '@/lib/simulation';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { Renderer } from '@/lib/renderer';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import SpawnBar from './SpawnBar';
 import Chronicle from './Chronicle';
 import Inspector from './Inspector';
 import { STARTER_SPECIES } from './starters';
+import QrModal from './QrModal';
+import WorldEvents from './WorldEvents';
 
 const BREED_REPORT_MS = 25_000;
 const HUNT_REPORT_MS = 15_000;
@@ -33,6 +37,9 @@ export default function Vivaria() {
   const ecoRef = useRef<Ecosystem | null>(null);
   const selectedRef = useRef<number | null>(null);
   const hoverRef = useRef<number | null>(null);
+  const worldChannelRef = useRef<RealtimeChannel | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [world, setWorld] = useState<{ kind: WorldEventKind; progress: number } | null>(null);
 
   const [stats, setStats] = useState({ species: 0, alive: 0 });
   const [online, setOnline] = useState(1);
@@ -77,6 +84,7 @@ export default function Vivaria() {
     const lastRevive = new Map<string, number>();
     let lastHunt = 0;
     eco.onEvent = (e: SimEvent) => {
+      if (e.type === 'world') return;
       const t = Date.now();
       const rec = e.species.record;
       if (e.type === 'birth') {
@@ -131,6 +139,7 @@ export default function Vivaria() {
         statAcc = 0;
         const s = eco.stats();
         setStats({ species: s.species, alive: s.alive });
+        setWorld(eco.world ? { kind: eco.world.kind, progress: Math.max(0, 1 - eco.world.t / eco.world.duration) } : null);
         setTick((x) => x + 1);
       }
       raf = requestAnimationFrame(loop);
@@ -203,9 +212,21 @@ export default function Vivaria() {
         if (status === 'SUBSCRIBED') await presence.track({ at: Date.now() });
       });
 
+    const worldCh = sb.channel('vivaria-world', { config: { broadcast: { self: false } } });
+    worldCh
+      .on('broadcast', { event: 'world' }, ({ payload }) => {
+        const kind = (payload as { kind?: string })?.kind as WorldEventKind | undefined;
+        const eco = ecoRef.current;
+        if (eco && kind && kind in WORLD_EVENT_INFO && !eco.world) eco.triggerWorldEvent(kind);
+      })
+      .subscribe();
+    worldChannelRef.current = worldCh;
+
     return () => {
       sb.removeChannel(db);
       sb.removeChannel(presence);
+      sb.removeChannel(worldCh);
+      worldChannelRef.current = null;
     };
   }, [pushEvent]);
 
@@ -274,6 +295,37 @@ export default function Vivaria() {
     [pushEvent, select],
   );
 
+  const triggerWorld = useCallback(
+    (kind: WorldEventKind) => {
+      const eco = ecoRef.current;
+      if (!eco || eco.world) return;
+      eco.triggerWorldEvent(kind);
+      worldChannelRef.current?.send({ type: 'broadcast', event: 'world', payload: { kind } }).catch(() => {});
+      const info = WORLD_EVENT_INFO[kind];
+      let triggeredBy = '';
+      try {
+        triggeredBy = localStorage.getItem('vivaria:name') ?? '';
+      } catch {}
+      fetch('/api/world-events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: kind.replace('-', '_'), message: `${info.label}: ${info.blurb}`, triggeredBy: triggeredBy || undefined }),
+      })
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((d: { event?: EcosystemEvent }) => d.event && pushEvent(d.event))
+        .catch(() =>
+          pushEvent({
+            id: `local-${Date.now()}`,
+            event_type: 'world_event' as EcosystemEvent['event_type'],
+            creature_id: null,
+            message: `${info.label}: ${info.blurb}`,
+            created_at: new Date().toISOString(),
+          }),
+        );
+    },
+    [pushEvent],
+  );
+
   const onPickSpecies = (id: string) => {
     const eco = ecoRef.current;
     const first = eco?.firstOfSpecies(id) ?? null;
@@ -315,18 +367,32 @@ export default function Vivaria() {
         </div>
       </div>
 
-      {!drawerOpen && (
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-2">
+        <WorldEvents active={world?.kind ?? null} progress={world?.progress ?? 0} onTrigger={triggerWorld} />
+        <button
+          type="button"
+          onClick={() => setQrOpen(true)}
+          title="Let the room drop creatures in"
+          className="glass flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[12.5px] font-medium text-white/80 hover:text-white"
+        >
+          <QrCode size={14} /> <span className="hidden sm:inline">Join</span>
+        </button>
         <button
           type="button"
           onClick={() => {
-            setTab('roster');
-            setDrawerOpen(true);
+            if (drawerOpen && tab === 'roster') setDrawerOpen(false);
+            else {
+              setTab('roster');
+              setDrawerOpen(true);
+            }
           }}
-          className="glass absolute right-3 top-3 z-10 rounded-full px-4 py-2 text-[12.5px] font-medium text-white/80 hover:text-white"
+          className="glass hidden rounded-full px-4 py-2 text-[12.5px] font-medium text-white/80 hover:text-white sm:block"
         >
           Species
         </button>
-      )}
+      </div>
+
+      <QrModal open={qrOpen} onClose={() => setQrOpen(false)} />
 
       <Inspector
         open={drawerOpen}

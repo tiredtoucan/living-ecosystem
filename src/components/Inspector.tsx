@@ -58,7 +58,7 @@ export default function Inspector({
 
   return (
     <aside
-      className={`drawer glass fixed right-3 top-3 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl ${
+      className={`drawer glass fixed right-3 top-16 bottom-24 z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl ${
         open ? 'drawer-open' : 'drawer-closed'
       }`}
       aria-hidden={!open}
