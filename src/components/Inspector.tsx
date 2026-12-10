@@ -43,10 +43,14 @@ export default function Inspector({
   roster,
   onClose,
   onPickSpecies,
+  floraList = [],
+  onPickFlora,
 }: {
   open: boolean;
-  tab: 'creature' | 'roster';
-  setTab: (t: 'creature' | 'roster') => void;
+  tab: 'creature' | 'roster' | 'flora';
+  setTab: (t: 'creature' | 'roster' | 'flora') => void;
+  floraList?: { id: string; name: string; color: string; count: number }[];
+  onPickFlora?: (id: string) => void;
   species: Species | null;
   agent: Agent | null;
   roster: Species[];
@@ -81,7 +85,7 @@ export default function Inspector({
       aria-hidden={!open}
     >
       <div className="flex items-center gap-1 border-b border-white/10 p-2">
-        {(['creature', 'roster'] as const).map((k) => (
+        {(['creature', 'roster', 'flora'] as const).map((k) => (
           <button
             key={k}
             type="button"
@@ -90,7 +94,7 @@ export default function Inspector({
               tab === k ? 'bg-white/15 text-white' : 'text-white/55 hover:text-white/85'
             }`}
           >
-            {k === 'creature' ? 'Creature' : `Species · ${living.length}`}
+            {k === 'creature' ? 'Creature' : k === 'roster' ? `Species · ${living.length}` : `Flora · ${floraList.length}`}
           </button>
         ))}
         <button type="button" onClick={onClose} className="ml-auto rounded-full p-1.5 text-white/55 hover:bg-white/10 hover:text-white" aria-label="Close">
@@ -191,6 +195,23 @@ export default function Inspector({
               <Bar label="Fertility" value={t.reproduction} color="#ff9ecd" />
             </div>
           </div>
+        ) : tab === 'flora' ? (
+          <ul className="space-y-1">
+            {floraList.length === 0 && <li className="pt-6 text-center text-[13px] text-white/50">No invented flora yet. Switch the bar to Flora and grow one.</li>}
+            {floraList.map((f) => (
+              <li key={f.id}>
+                <button
+                  type="button"
+                  onClick={() => onPickFlora?.(f.id)}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left hover:bg-white/[0.07]"
+                >
+                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: f.color, boxShadow: `0 0 10px ${f.color}` }} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-white/90">{f.name}</span>
+                  <span className="tabular-nums text-[12px] text-white/50">{f.count}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         ) : tab === 'creature' ? (
           <p className="pt-10 text-center text-[13px] text-white/50">Tap any creature in the tank to meet it.</p>
         ) : (

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Leaf, Moon, QrCode, Sun, Sunrise, Sunset } from 'lucide-react';
-import type { CreatureRecord, CreaturesListResponse, EcosystemEvent, SynthesizeResponse } from '@/lib/types';
+import type { CreatureRecord, CreaturesListResponse, EcosystemEvent, SynthesizeResponse, FloraRecord, FloraListResponse, FloraSynthesizeResponse } from '@/lib/types';
 import { Ecosystem, SimEvent, Species, WORLD_EVENT_INFO } from '@/lib/simulation';
 import type { WorldEventKind } from '@/lib/simulation';
 import type { RealtimeChannel } from '@supabase/supabase-js';
@@ -11,6 +11,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 import SpawnBar from './SpawnBar';
 import Chronicle from './Chronicle';
 import Inspector from './Inspector';
+import FloraInspector from './FloraInspector';
 import { STARTER_SPECIES } from './starters';
 import QrModal from './QrModal';
 import WorldEvents from './WorldEvents';
@@ -24,6 +25,17 @@ function isRemote(id: string) {
 }
 
 let onlineCount = 1;
+
+function patchFlora(body: Record<string, unknown>) {
+  if (typeof body.id !== 'string') return;
+  if (Math.random() > 1 / Math.max(1, onlineCount)) return;
+  fetch('/api/flora', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    keepalive: true,
+  }).catch(() => {});
+}
 
 function patch(body: Record<string, unknown>) {
   if (typeof body.id !== 'string' || !isRemote(body.id)) return;
@@ -42,6 +54,7 @@ export default function Vivaria() {
   const ecoRef = useRef<Ecosystem | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
+  const selectedPlantRef = useRef<number | null>(null);
   const zoomRef = useRef(1);
   const [zoom, setZoom] = useState(1);
   const selectedRef = useRef<number | null>(null);
@@ -68,7 +81,8 @@ export default function Vivaria() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [tab, setTab] = useState<'creature' | 'roster'>('creature');
+  const [tab, setTab] = useState<'creature' | 'roster' | 'flora'>('creature');
+  const [selectedPlant, setSelectedPlant] = useState<number | null>(null);
   const [selectedSpecies, setSelectedSpecies] = useState<string | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<number | null>(null);
   const [, setTick] = useState(0);
@@ -77,7 +91,20 @@ export default function Vivaria() {
     setEvents((prev) => (prev.some((p) => p.id === e.id) ? prev : [e, ...prev].slice(0, 40)));
   }, []);
 
+  const selectPlant = useCallback((plantId: number | null) => {
+    selectedPlantRef.current = plantId;
+    setSelectedPlant(plantId);
+    if (plantId != null) {
+      setDrawerOpen(false);
+      selectedRef.current = null;
+      setSelectedAgent(null);
+      setSelectedSpecies(null);
+    }
+  }, []);
+
   const select = useCallback((speciesId: string | null, agentId: number | null, openDrawer = true) => {
+    selectedPlantRef.current = null;
+    setSelectedPlant(null);
     selectedRef.current = agentId;
     setSelectedAgent(agentId);
     setSelectedSpecies(speciesId);
@@ -101,11 +128,28 @@ export default function Vivaria() {
 
     // Reporting of emergent events back to Supabase (throttled).
     const lastBreed = new Map<string, number>();
+    const floraMeals = new Map<string, number>();
+    const lastFloraPatch = new Map<string, number>();
     const reportedExtinct = new Set<string>();
     const lastRevive = new Map<string, number>();
     let lastHunt = 0;
     eco.onEvent = (e: SimEvent) => {
       if (e.type === 'world') return;
+      if (e.type === 'flora-meal') {
+        const id = e.plant.record?.id;
+        if (!id) return;
+        floraMeals.set(id, (floraMeals.get(id) ?? 0) + 1);
+        if (Date.now() - (lastFloraPatch.get(id) ?? 0) > 30_000) {
+          lastFloraPatch.set(id, Date.now());
+          patchFlora({ id, mealsDelta: floraMeals.get(id) });
+          floraMeals.set(id, 0);
+        }
+        return;
+      }
+      if (e.type === 'flora-seed') {
+        if (e.plant.record?.id) patchFlora({ id: e.plant.record.id, seedlingsDelta: 1 });
+        return;
+      }
       const t = Date.now();
       const rec = e.species.record;
       if (e.type === 'birth') {
@@ -155,6 +199,7 @@ export default function Vivaria() {
       const dt = Math.min(0.05, (ts - last) / 1000);
       last = ts;
       eco.step(dt);
+      renderer.selectedPlantId = selectedPlantRef.current;
       renderer.render(eco, { selectedId: selectedRef.current, hoverId: hoverRef.current, zoom: zoomRef.current });
       frame++;
       if (frame % 3 === 0 && minimapRef.current) renderMinimap(minimapRef.current, eco, renderer);
@@ -199,6 +244,10 @@ export default function Vivaria() {
         eco.setSpecies(STARTER_SPECIES);
       }
     }, 1200);
+    fetch('/api/flora', { cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<FloraListResponse>) : Promise.reject()))
+      .then((d) => !cancelled && eco.setFlora(d.flora ?? []))
+      .catch(() => {});
     fetch('/api/creatures', { cache: 'no-store' })
       .then((r) => (r.ok ? (r.json() as Promise<CreaturesListResponse>) : Promise.reject(new Error(String(r.status)))))
       .then((data) => {
@@ -245,6 +294,11 @@ export default function Vivaria() {
         const rec = payload.new as CreatureRecord;
         const eco = ecoRef.current;
         if (eco && rec?.id && !eco.hasSpecies(rec.id)) eco.addSpecies(rec, { founders: 3, celebrate: true });
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'flora' }, (payload) => {
+        const rec = payload.new as FloraRecord;
+        const eco = ecoRef.current;
+        if (eco && rec?.id && !eco.hasFlora(rec.id)) eco.addFlora(rec, { celebrate: true });
       })
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ecosystem_events' }, (payload) => {
         const ev = payload.new as EcosystemEvent;
@@ -358,8 +412,11 @@ export default function Vivaria() {
     }
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     const hit = eco.hitTest(wx, wy);
+    const plantHit = hit ? null : eco.plantHit(wx, wy);
     if (hit) select(hit.speciesId, hit.id);
+    else if (plantHit) selectPlant(plantHit.id);
     else {
+      selectPlant(null);
       if (!dragRef.current.moved) eco.nurture(wx, wy);
       select(null, null, false);
     }
@@ -367,10 +424,38 @@ export default function Vivaria() {
   };
 
   const onSpawn = useCallback(
-    async (prompt: string, creatorName: string) => {
+    async (prompt: string, creatorName: string, mode: 'creature' | 'flora' = 'creature') => {
       const eco = ecoRef.current;
       setBusy(true);
       setHero(false);
+      if (mode === 'flora') {
+        try {
+          const spawnX = eco && rendererRef.current ? Math.min(0.97, Math.max(0.03, rendererRef.current.cam.cx / eco.W)) : undefined;
+          const res = await fetch('/api/flora', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt, creatorName: creatorName || undefined, spawnX }),
+          });
+          if (!res.ok) throw new Error('flora failed');
+          const data = (await res.json()) as FloraSynthesizeResponse;
+          const rec = data.flora;
+          if (!rec?.id) throw new Error('no flora');
+          if (eco) {
+            let plant = eco.plants.find((p) => p.record?.id === rec.id) ?? null;
+            if (!plant) plant = eco.addFlora(rec, { celebrate: true });
+            eco.effects = eco.effects.filter((fx) => !(fx.kind === 'label' && fx.text === rec.name));
+            if (plant && rendererRef.current) rendererRef.current.panX = plant.nx * eco.W;
+            if (plant) selectPlant(plant.id);
+          }
+          if (data.event) pushEvent(data.event);
+          return true;
+        } catch {
+          setToast('That seed did not take. Try describing the plant another way.');
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      }
       if (eco) eco.fx({ kind: 'ripple', x: rendererRef.current?.cam.cx ?? eco.W / 2, y: eco.H * 0.6, life: 1.4, color: '#9be7ff', size: 120 });
       try {
         const res = await fetch('/api/synthesize', {
@@ -399,7 +484,7 @@ export default function Vivaria() {
         setBusy(false);
       }
     },
-    [pushEvent, select],
+    [pushEvent, select, selectPlant],
   );
 
   const triggerWorld = useCallback(
@@ -453,6 +538,22 @@ export default function Vivaria() {
     }
   }
   const roster = eco ? eco.speciesList() : [];
+  const plant = selectedPlant != null && eco ? eco.plantById(selectedPlant) : null;
+  const floraMap = new Map<string, { id: string; name: string; color: string; count: number }>();
+  if (eco)
+    for (const p of eco.plants) {
+      if (!p.record) continue;
+      const f = floraMap.get(p.record.id) ?? { id: p.record.id, name: p.record.name, color: p.record.traits.primaryColor || '#9be7ff', count: 0 };
+      f.count++;
+      floraMap.set(p.record.id, f);
+    }
+  const floraList = [...floraMap.values()];
+  const onPickFlora = (id: string) => {
+    const p = eco?.plants.find((q) => q.record?.id === id);
+    if (!p || !eco) return;
+    if (rendererRef.current) rendererRef.current.panX = p.nx * eco.W;
+    selectPlant(p.id);
+  };
 
   return (
     <main className="fixed inset-0 overflow-hidden bg-[#060818] text-white">
@@ -574,7 +675,18 @@ export default function Vivaria() {
           select(null, null, false);
         }}
         onPickSpecies={onPickSpecies}
+        floraList={floraList}
+        onPickFlora={onPickFlora}
       />
+
+      {plant && (
+        <FloraInspector
+          plant={plant}
+          fruits={eco ? eco.fruitsOn(plant) : 0}
+          onClose={() => selectPlant(null)}
+          onNurture={() => eco?.nurturePlant(plant)}
+        />
+      )}
 
       <canvas
         ref={minimapRef}
